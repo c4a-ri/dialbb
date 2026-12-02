@@ -13,6 +13,8 @@
 - audio log worker（`audio_logging` 有効時のみ）
 
 Google Cloud Speech-to-Text と Google Cloud Text-to-Speech を利用するため、実行環境では Google Cloud の認証情報が必要です。
+Speech-to-Text v2 は Application Default Credentials（ADC）で解決されるプロジェクトを使用します。プロジェクトを指定する場合は `GOOGLE_CLOUD_PROJECT` を設定してください。
+そのプロジェクトで実行時の認証主体に `speech.recognizers.recognize` 権限が必要です（例: `roles/speech.client`）。暗黙の Recognizer（`_`）を使うため、Recognizer の事前作成は不要です。
 
 ## 主要モジュール
 

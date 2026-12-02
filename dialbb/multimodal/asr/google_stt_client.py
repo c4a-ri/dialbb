@@ -4,11 +4,12 @@ import threading
 import time
 from queue import Queue
 from threading import Event
-from typing import Any, cast
 
 from google.api_core.exceptions import GoogleAPICallError, RetryError
+from google.auth import default as google_auth_default
 from google.auth.exceptions import GoogleAuthError
-from google.cloud import speech
+from google.cloud import speech_v2
+from google.cloud.speech_v2.types import cloud_speech
 
 from dialbb.util.logger import get_logger
 from .audio_input import WebSocketAudioInput
@@ -16,39 +17,57 @@ from ..main.messages import RecognitionEvent, RecognitionEventType
 
 logger = get_logger(__name__)
 
+# 発話区間イベントを使用する場合の v2 の音声リクエスト上限。
+MAX_AUDIO_REQUEST_BYTES = 15_360
+
 
 class GoogleStreamingSttClient:
-    """Google Cloud STT streaming adapter."""
+    """Google Cloud Speech-to-Text v2 streaming adapter."""
 
     def __init__(self, sample_rate: int = 16000, language_code: str = "ja-JP") -> None:
         self.sample_rate = sample_rate
         self.language_code = language_code
-        # 認証情報は環境変数など ADC から解決される。
-        self.client = speech.SpeechClient()
+        credentials, project_id = google_auth_default(
+            scopes=["https://www.googleapis.com/auth/cloud-platform"],
+        )
+        if not project_id:
+            raise GoogleAuthError(
+                "Google Cloud Speech-to-Text v2 requires a project ID. Set GOOGLE_CLOUD_PROJECT."
+            )
+        self.client = speech_v2.SpeechClient(credentials=credentials)
+        self.recognizer = self.client.recognizer_path(project_id, "global", "_")
 
     def stream(self, audio_chunks: Iterable[bytes]) -> Iterator[RecognitionEvent]:
-        # STT 設定（PCM16 / サンプリング周波数 / 言語）。
-        config = speech.RecognitionConfig(
-            encoding=speech.RecognitionConfig.AudioEncoding.LINEAR16,
-            sample_rate_hertz=self.sample_rate,
-            language_code=self.language_code,
+        streaming_config = cloud_speech.StreamingRecognitionConfig(
+            config=cloud_speech.RecognitionConfig(
+                explicit_decoding_config=cloud_speech.ExplicitDecodingConfig(
+                    encoding=cloud_speech.ExplicitDecodingConfig.AudioEncoding.LINEAR16,
+                    sample_rate_hertz=self.sample_rate,
+                    audio_channel_count=1,
+                ),
+                language_codes=[self.language_code],
+                model="long",
+            ),
+            streaming_features=cloud_speech.StreamingRecognitionFeatures(
+                interim_results=True,
+                enable_voice_activity_events=True,
+            ),
         )
 
-        # 逐次認識を有効化し、中間結果とVADイベントを受け取る。
-        streaming_config = speech.StreamingRecognitionConfig(
-            config=config,
-            interim_results=True,
-            enable_voice_activity_events=True,
-        )
-
-        def _requests() -> Iterator[speech.StreamingRecognizeRequest]:
-            # マイクから渡された生PCMチャンクを逐次リクエスト化する。
+        def _requests() -> Iterator[cloud_speech.StreamingRecognizeRequest]:
+            yield cloud_speech.StreamingRecognizeRequest(
+                recognizer=self.recognizer,
+                streaming_config=streaming_config,
+            )
             for chunk in audio_chunks:
-                yield speech.StreamingRecognizeRequest(audio_content=chunk)
+                for offset in range(0, len(chunk), MAX_AUDIO_REQUEST_BYTES):
+                    yield cloud_speech.StreamingRecognizeRequest(
+                        audio=chunk[offset:offset + MAX_AUDIO_REQUEST_BYTES],
+                    )
 
         try:
             # STT ストリーミングAPIを開始し、音声チャンク列から認識結果ストリームを取得する。
-            responses = cast(Any, self.client).streaming_recognize(streaming_config, _requests())
+            responses = self.client.streaming_recognize(requests=_requests())
         except (GoogleAPICallError, RetryError, OSError) as exc:
             # API 呼び出し失敗は ERROR イベントに変換して上位へ返す。
             yield RecognitionEvent(
@@ -58,44 +77,37 @@ class GoogleStreamingSttClient:
             )
             return
 
+        speech_event_type = cloud_speech.StreamingRecognizeResponse.SpeechEventType
         for response in responses:
             # 音声区間イベント（発話開始/終了）を Main へ通知する。
-            if (
-                response.speech_event_type
-                == speech.StreamingRecognizeResponse.SpeechEventType.SPEECH_ACTIVITY_BEGIN
-            ):
-                # 発話開始イベントを生成して返す
+            if response.speech_event_type == speech_event_type.SPEECH_ACTIVITY_BEGIN:
                 yield RecognitionEvent(event_type=RecognitionEventType.SPEECH_STARTED, raw=response)
-            elif (
-                response.speech_event_type
-                == speech.StreamingRecognizeResponse.SpeechEventType.SPEECH_ACTIVITY_END
-            ):
-                # 発話終了イベントを生成して返す
+            elif response.speech_event_type == speech_event_type.SPEECH_ACTIVITY_END:
                 yield RecognitionEvent(event_type=RecognitionEventType.SPEECH_ENDED, raw=response)
 
-            if not response.results:
-                # 結果がまだ無いイベントは次レスポンスへ。
-                continue
+            # v2 は確定区間の後ろに複数の連続する中間区間を返すことがある。
+            partial_transcripts = []
+            for result in response.results:
+                if not result.alternatives:
+                    continue
+                logger.debug("[STT] result.is_final=%s, alternatives=%s", result.is_final, result.alternatives)
+                alternative = result.alternatives[0]
+                if result.is_final:
+                    yield RecognitionEvent(
+                        event_type=RecognitionEventType.FINAL_TRANSCRIPT,
+                        text=alternative.transcript,
+                        confidence=alternative.confidence,
+                        raw=response,
+                    )
+                else:
+                    partial_transcripts.append(alternative.transcript)
 
-            result = response.results[0]
-            if not result.alternatives:
-                # 候補が空のケースもスキップする。
-                continue
-            
-            logger.debug("[STT] result.is_final=%s, alternatives=%s", result.is_final, result.alternatives)
-            alt = result.alternatives[0]
-            # 確定/中間の別をイベント型に変換して返す。
-            evt_type = (
-                RecognitionEventType.FINAL_TRANSCRIPT
-                if result.is_final
-                else RecognitionEventType.PARTIAL_TRANSCRIPT
-            )
-            yield RecognitionEvent(
-                event_type=evt_type,
-                text=alt.transcript,
-                confidence=alt.confidence if result.is_final else None,
-                raw=response,
-            )
+            if partial_transcripts:
+                yield RecognitionEvent(
+                    event_type=RecognitionEventType.PARTIAL_TRANSCRIPT,
+                    text="".join(partial_transcripts),
+                    raw=response,
+                )
 
 
 def run_stt_worker(
