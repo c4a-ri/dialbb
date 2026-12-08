@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional, Callable, cast
 
 from dialbb.util.logger import get_logger
 from .core import CoreDialogueEngine, DialogueEvent
+from .playback import get_spoken_string, get_stream_spoken_string
 from .asr.google_stt_client import run_stt_worker
 from .main.dialbb_client import run_dialbb_worker
 from .main.messages import TtsPlaybackEvent
@@ -71,6 +72,10 @@ class DialogueSession:
     current_tts_utterance_id: int = 0
     current_tts_text: str = ""
     current_tts_total_segments: int = 0
+    current_tts_generation_complete: bool = True
+    current_tts_streaming: bool = False
+    current_tts_sent_texts: list[str] = field(default_factory=list)
+    current_tts_completion_notified: bool = False
     current_tts_played_segments: set[int] = field(default_factory=set)
     pending_tts_aux_data: dict[str, Any] = field(default_factory=dict)
     system_speaking: bool = False
@@ -111,7 +116,7 @@ class DialogueEngineManager:
         self,
         settings: Settings,
         event_callback: Optional[Callable[[str, DialogueEvent], Any]] = None,
-        tts_audio_callback: Optional[Callable[[str, int, int, int, bytes], bool]] = None,
+        tts_audio_callback: Optional[Callable[[str, int, int, int, bytes, str], bool]] = None,
         tts_stop_callback: Optional[Callable[[str, str, int], None]] = None,
     ) -> None:
 
@@ -185,12 +190,13 @@ class DialogueEngineManager:
         if self.tts_audio_callback:
             _cb = self.tts_audio_callback
             _sid = session.session_id
-            tts_audio_cb = lambda utterance_id, segment_index, segment_count, audio_bytes: _cb(  # noqa: E731
+            tts_audio_cb = lambda utterance_id, segment_index, segment_count, audio_bytes, text: _cb(  # noqa: E731
                 _sid,
                 utterance_id,
                 segment_index,
                 segment_count,
                 audio_bytes,
+                text,
             )
         workers = [
             # STT worker
@@ -230,7 +236,7 @@ class DialogueEngineManager:
                     "conversation_active_event": session.conversation_active_event,
                     "tts_cancel_queue": session.tts_cancel_queue,
                     "cancel_state_clear_callback": self.clear_tts_cancel_requested,
-                    "audio_send_callback": tts_audio_cb,
+                    "audio_segment_send_callback": tts_audio_cb,
                     "language_code": settings.language_code,
                     "voice_name": settings.tts_voice_name,
                     "speaking_rate": settings.tts_speaking_rate,
@@ -309,6 +315,8 @@ class DialogueEngineManager:
             logger.info("[ENGINE] stopping workers: %s", [worker.name for worker in session.workers])
             # Send the end command.
             session.command_queue.put("end")
+            session.engine.cancel_response_generation()
+            self.set_tts_cancel_requested(session_id, True)
             # Signal every worker to stop.
             session.stop_event.set()
             # Unblock audio_chunk_queue in WebSocket audio mode.
@@ -596,7 +604,7 @@ class DialogueEngineManager:
         """Get a session."""
         return self.sessions.get(session_id)
 
-    def begin_tts_utterance(self, session_id: str, text: str) -> int | None:
+    def begin_tts_utterance(self, session_id: str, text: str, streaming: bool = False) -> int | None:
         """Start playback tracking for a system utterance."""
         session = self.sessions.get(session_id)
         if not session:
@@ -605,12 +613,56 @@ class DialogueEngineManager:
         with session.tts_state_lock:
             session.current_tts_utterance_id += 1
             session.current_tts_text = text
-            session.current_tts_total_segments = len(self._split_tts_segments(text))
+            session.current_tts_total_segments = 0 if streaming else len(self._split_tts_segments(text))
+            session.current_tts_generation_complete = not streaming
+            session.current_tts_streaming = streaming
+            session.current_tts_sent_texts.clear()
+            session.current_tts_completion_notified = False
             session.current_tts_played_segments.clear()
             session.tts_cancel_requested = False
             session.system_speaking = True
             session.tts_state_lock.notify_all()
             return session.current_tts_utterance_id
+
+    def spoken_string_for_position(self, session_id: str, position: dict, language_code: str) -> str | None:
+        session = self.sessions.get(session_id)
+        if session is None:
+            return None
+        with session.tts_state_lock:
+            utterance_id = position.get("utterance_id")
+            if (isinstance(utterance_id, bool) or not isinstance(utterance_id, int)
+                    or utterance_id <= 0 or utterance_id != session.current_tts_utterance_id):
+                return None
+            if session.current_tts_streaming:
+                return get_stream_spoken_string(session.current_tts_sent_texts, language_code,
+                                                position.get("completed_units"))
+            if position.get("segment_count") != session.current_tts_total_segments:
+                return None
+            return get_spoken_string(session.current_tts_text, language_code,
+                                     position.get("completed_units"), session.current_tts_total_segments)
+
+    def complete_tts_generation(self, session_id: str, utterance_id: int, count: int) -> None:
+        session = self.sessions.get(session_id)
+        if session is None:
+            return
+        with session.tts_state_lock:
+            if utterance_id != session.current_tts_utterance_id or session.tts_cancel_requested:
+                return
+            session.current_tts_total_segments = count
+            session.current_tts_generation_complete = True
+            self._notify_tts_completion(session)
+            session.tts_state_lock.notify_all()
+
+    @staticmethod
+    def _notify_tts_completion(session):
+        complete = (session.current_tts_generation_complete
+                    and all(i in session.current_tts_played_segments
+                            for i in range(1, session.current_tts_total_segments + 1)))
+        if complete and not session.current_tts_completion_notified and not session.tts_cancel_requested:
+            session.current_tts_completion_notified = True
+            session.system_speaking = False
+            session.tts_playback_event_queue.put(TtsPlaybackEvent(
+                session_id=session.session_id, utterance_id=session.current_tts_utterance_id, completed=True))
 
     def set_tts_cancel_requested(self, session_id: str, requested: bool) -> bool:
         """Update the TTS send suppression flag."""
@@ -661,21 +713,15 @@ class DialogueEngineManager:
             if utterance_id != session.current_tts_utterance_id:
                 return None
 
+            if segment_index <= 0 or session.tts_cancel_requested:
+                return None
+            if session.current_tts_generation_complete and segment_index > session.current_tts_total_segments:
+                return None
             session.current_tts_played_segments.add(segment_index)
-            played_segments = len(session.current_tts_played_segments)
-            playback_completed = played_segments >= segment_count
-            if playback_completed or session.tts_cancel_requested:
-                session.system_speaking = False
+            self._notify_tts_completion(session)
             session.tts_state_lock.notify_all()
-            if playback_completed:
-                session.tts_playback_event_queue.put(
-                    TtsPlaybackEvent(
-                        session_id=session_id,
-                        utterance_id=utterance_id,
-                        completed=True,
-                    )
-                )
-            return played_segments, segment_count, session.system_speaking
+            return (len(session.current_tts_played_segments), session.current_tts_total_segments,
+                    session.system_speaking)
 
     def wait_for_tts_segment_playback_done(
         self,

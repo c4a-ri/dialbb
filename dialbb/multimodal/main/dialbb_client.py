@@ -88,94 +88,61 @@ def run_dialbb_worker(
             except Empty:
                 continue
 
-            # ----------------------------------------------------------------
-            # 対話開始要求（is_initial=True）の処理
-            # ----------------------------------------------------------------
-            if request.is_initial:
-                logger.info("[Dialbb] DialBB<-MAIN 初期化要求受信")
-                # DialBB に initial=True でリクエストし、新規 session_id を取得する。
-                init_response = dialogue_processor.process(
-                    _build_initial_request(user_id=user_id),
-                    initial=True,
-                )
-                init_session_id = init_response.get("session_id")
-                if not init_session_id:
-                    raise ValueError("DialBB 初回応答に session_id がありません。")
-                active_session_id = str(init_session_id).strip()
-                if not active_session_id:
-                    raise ValueError("DialBB 初回応答の session_id が空です。")
-
-                # 最初のシステム発話テキストを Main へ返す。
-                init_text = str(init_response.get("system_utterance", "")).strip()
-                is_final = bool(init_response.get("final", False))
-                init_aux_data = init_response.get("aux_data", {})
-                dialbb_response_queue.put(
-                    DialbbResponse(
-                        session_id=active_session_id,
-                        system_text=init_text,
-                        is_final=is_final,
-                        aux_data=init_aux_data if isinstance(init_aux_data, dict) else {},
-                        source="initial",
-                    )
-                )
-                logger.info("[Dialbb] DialBB->MAIN 初回応答送信")
-                if is_final:
-                    logger.debug("[Dialbb] 初回応答が最終応答です。")
-                if not init_text:
-                    logger.debug("[Dialbb] 初回応答が空のため、発話せずユーザ発話待ちで継続します.")
+            if request.cancel_event.is_set():
                 continue
-
-            # ----------------------------------------------------------------
-            # 通常の発話リクエストの処理
-            # ----------------------------------------------------------------
-            # 対話が未開始の状態で来たリクエストは無視する。
-            if not active_session_id:
-                logger.warning("[Dialbb] 未開始状態で通常リクエストを受信したため破棄します。")
+            if not request.is_initial and not active_session_id:
+                logger.warning("[Dialbb] request ignored before initialization")
                 continue
-
-            logger.info("[Dialbb] DialBB<-MAIN 発話要求受信")
-            logger.debug("[Dialbb] user_text=%s", request.user_text)
-
-            # 必須フィールドを入れてリクエスト辞書を構築する。
-            dialbb_request = {
-                "session_id": active_session_id,
-                "user_id": user_id,
+            payload = _build_initial_request(user_id) if request.is_initial else {
+                "session_id": active_session_id, "user_id": user_id,
                 "user_utterance": request.user_text,
             }
-            # 既存のトップレベル項目（barge_in等）を維持し、追加情報はaux_dataにも渡す。
             if request.aux_data:
-                dialbb_request.update({
-                    key: value for key, value in request.aux_data.items()
-                    if key != "spoken_string"
-                })
-                dialbb_request["aux_data"] = dict(request.aux_data)
-                logger.debug("[Dialbb] aux_data=%s", request.aux_data)
-            # DialBB に問い合わせて応答を得る。
-            dialbb_response = dialogue_processor.process(dialbb_request)
-            # レスポンスから session_id と発話テキストを取り出す。
-            active_session_id = str(dialbb_response.get("session_id", active_session_id))
-            system_text = str(dialbb_response.get("system_utterance", "")).strip()
-            is_final = bool(dialbb_response.get("final", False))
-            if not system_text:
-                # 応答が空の場合はフォールバック文言で補完する。
-                logger.warning("[Dialbb] system_utterance が空のためフォールバック文言を返します。")
-                system_text = "すみません、うまく応答を生成できませんでした。"
-            response_aux_data = dialbb_response.get("aux_data", {})
-
-            # 生成した応答文を Main へ返す。
-            dialbb_response_queue.put(
-                DialbbResponse(
-                    session_id=active_session_id,
-                    system_text=system_text,
-                    is_final=is_final,
-                    aux_data=response_aux_data if isinstance(response_aux_data, dict) else {},
-                    source=request.source,
-                )
-            )
-            if is_final:
-                logger.info("[Dialbb] DialBB->MAIN 応答送信（最終応答）")
-            else:
-                logger.info("[Dialbb] DialBB->MAIN 応答送信")
+                # Keep spoken_string nested, as required by history correction.
+                payload.update({key: value for key, value in request.aux_data.items() if key != "spoken_string"})
+                payload["aux_data"] = dict(request.aux_data)
+            stream = None
+            try:
+                response = dialogue_processor.process(
+                    payload, initial=request.is_initial, cancel_event=request.cancel_event)
+                active_session_id = str(response.get("session_id") or active_session_id or "")
+                if not active_session_id:
+                    raise ValueError("DialBB response has no session_id")
+                response_aux = response.get("aux_data") or {}
+                stream = response_aux.get("system_utterance_stream")
+                source = "initial" if request.is_initial else request.source
+                common = dict(session_id=active_session_id, source=source,
+                              response_id=request.response_id, cancel_event=request.cancel_event)
+                if stream is not None:
+                    try:
+                        for text in stream:
+                            if stop_event.is_set():
+                                request.cancel_event.set()
+                            if request.cancel_event.is_set():
+                                break
+                            logger.debug("[Dialbb Client] Dialbb responses : %s", text)
+                            dialbb_response_queue.put(DialbbResponse(
+                                system_text=text, event_type="text", **common))
+                    finally:
+                        stream.close()
+                    if not request.cancel_event.is_set() and not stop_event.is_set():
+                        dialbb_response_queue.put(DialbbResponse(
+                            system_text=response["system_utterance"],
+                            aux_data=dict(response.get("aux_data") or {}),
+                            is_final=bool(response.get("final", False)),
+                            event_type="completed", **common))
+                elif not request.cancel_event.is_set() and not stop_event.is_set():
+                    text = str(response.get("system_utterance") or "").strip()
+                    dialbb_response_queue.put(DialbbResponse(
+                        system_text=text, aux_data=dict(response_aux),
+                        is_final=bool(response.get("final", False)), **common))
+            except Exception:
+                logger.exception("[Dialbb] response generation failed")
+                if not request.cancel_event.is_set() and not stop_event.is_set():
+                    dialbb_response_queue.put(DialbbResponse(
+                        session_id=active_session_id or "", system_text="応答の生成中にエラーが発生しました。",
+                        event_type="error", source=request.source, response_id=request.response_id,
+                        cancel_event=request.cancel_event))
     finally:
         logger.info(
             "[Dialbb] worker exit: thread=%s stop_event=%s",

@@ -52,6 +52,9 @@ class LLMDialogue(AbstractBlock):
     def __init__(self, *args):
         super().__init__(*args)
 
+        self._streaming = self.block_config.get("streaming", False)
+        if not isinstance(self._streaming, bool):
+            raise ValueError("llm_dialogue.streaming must be a boolean")
         self._model = self.block_config.get("model", DEFAULT_LLM)
         self._temperature = self.block_config.get("temperature", 0.7)
         self._language = self.config.get("language", 'en')
@@ -125,6 +128,12 @@ class LLMDialogue(AbstractBlock):
         elif self._multi_party and not self._should_respond(dialogue_history, aux_data):
             system_utterance = ""
             final = False
+        elif self._streaming:
+            aux_data = dict(aux_data)
+            messages = self._build_messages(dialogue_history, aux_data, session_id)
+            aux_data["system_utterance_stream"] = self._stream_utterance(
+                messages, aux_data, input_data.get("_stream_cancel_event"))
+            return {"system_utterance": "", "aux_data": aux_data, "final": False}
         else:
             system_utterance, aux_data, final = self.generate_system_utterance(dialogue_history, aux_data, session_id)
         silence = self._silence
@@ -187,12 +196,12 @@ class LLMDialogue(AbstractBlock):
             result = now.strftime("%A, %B %d, %Y %I:%M:%S %p")
         return result
 
-    def generate_system_utterance(
+    def _build_messages(
             self,
             dialogue_history: List[Dict[str, str]],
             aux_data: Dict[str, Any],
             session_id: str
-    ) -> Tuple[str, Dict[str, Any], bool]:
+    ) -> list[dict[str, str]]:
         language = self.config.get("language", 'en')
         prompt = self._prompt_template
         prompt = prompt.replace(CURRENT_TIME_TAG, self.get_current_time_string(language))
@@ -233,6 +242,10 @@ class LLMDialogue(AbstractBlock):
         messages.append({'role': "user", "content": prompt})
         self.log_debug("messages: " + str(messages), session_id=session_id)
 
+        return messages
+
+    def generate_system_utterance(self, dialogue_history, aux_data, session_id):
+        messages = self._build_messages(dialogue_history, aux_data, session_id)
         # call LLM
         try:
             response = self._llm.invoke(messages)
@@ -246,3 +259,53 @@ class LLMDialogue(AbstractBlock):
         system_utterance, aux_data_to_update = extract_aux_data(generated_utterance)
         aux_data.update(aux_data_to_update)
         return system_utterance.strip(), aux_data, False
+
+    def _stream_utterance(self, messages, aux_data, cancel_event):
+        """Yield speakable sentences; preserve silence and auxiliary suffix rules."""
+        generated = ""
+        emitted = 0
+        stream = iter(self._llm.stream(messages))
+        try:
+            while cancel_event is None or not cancel_event.is_set():
+                try:
+                    chunk = next(stream)
+                except StopIteration:
+                    break
+                if cancel_event is not None and cancel_event.is_set():
+                    return
+                content = getattr(chunk, "content", chunk)
+                if isinstance(content, list):
+                    content = "".join(
+                        part if isinstance(part, str) else str(part.get("text", ""))
+                        for part in content
+                        if isinstance(part, str) or isinstance(part, dict) and part.get("type", "text") == "text")
+                if not isinstance(content, str):
+                    continue
+                generated = (generated + content).lstrip()
+                # Never publish a suffix that may be auxiliary data.
+                safe = generated.split("(", 1)[0]
+                # A complete silence marker (possibly quoted) must not be spoken.
+                if self._silence and self._silence.startswith(safe.strip().strip('「」')):
+                    continue
+                while cancel_event is None or not cancel_event.is_set():
+                    match = re.search(r"[。．!?！？\n]|\.(?=\s)", safe[emitted:])
+                    if match is None:
+                        break
+                    end = emitted + match.end()
+                    text = safe[emitted:end]
+                    emitted = end
+                    if text.strip():
+                        yield text
+            if cancel_event is not None and cancel_event.is_set():
+                return
+            utterance, updates = extract_aux_data(generated)
+            aux_data.update(updates)
+            if self._silence and utterance.strip().strip('「」') == self._silence:
+                return
+            remainder = utterance[emitted:]
+            if remainder.strip():
+                yield remainder
+        finally:
+            close = getattr(stream, "close", None)
+            if close is not None:
+                close()

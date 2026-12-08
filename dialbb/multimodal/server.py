@@ -25,7 +25,6 @@ import yaml
 
 from dialbb.util.logger import configure_dialbb_logging, get_logger
 
-from .playback import get_spoken_string
 from .core import DialogueEvent
 from .engine import DialogueEngineManager, Settings
 from .main.messages import RecognitionEvent, RecognitionEventType
@@ -138,7 +137,7 @@ def create_app(
             text = str(event.data.get("text") or "")
             aux_data = event.data.get("aux_data") or {}
 
-            utterance_id = engine_manager.begin_tts_utterance(session_id, text)
+            utterance_id = engine_manager.begin_tts_utterance(session_id, text, streaming=bool(event.data.get("streaming")))
             session = engine_manager.get_session(session_id)
             if session:
                 session.pending_tts_aux_data = dict(aux_data) if isinstance(aux_data, dict) else {}
@@ -146,7 +145,9 @@ def create_app(
                 session_id,
                 "system_message",
                 {
-                    "text": text,
+                    "text": "",
+                    "paired_audio": True,
+                    "streaming": bool(event.data.get("streaming")),
                     "aux_data": aux_data if isinstance(aux_data, dict) else {},
                     "utterance_id": utterance_id,
                 },
@@ -160,6 +161,18 @@ def create_app(
             )
             # CORE側でTtsRequestに紐付けるため、採番したutterance_idを呼び出し元へ返す。
             return utterance_id
+        elif event.event_type == "stream_completed":
+            utterance_id = event.data["utterance_id"]
+            if (utterance_id == engine_manager.get_current_tts_utterance_id(session_id)
+                    and not engine_manager.is_tts_cancel_requested(session_id)):
+                engine_manager.complete_tts_generation(session_id, utterance_id, event.data["segment_count"])
+                # No ahead-of-audio text here: text travels only in audio_data.
+                session_hub.emit_from_thread(session_id, "system_message_completed", dict(event.data))
+        elif event.event_type == "stream_cancel":
+            if event.data["utterance_id"] == engine_manager.get_current_tts_utterance_id(session_id):
+                engine_manager.set_tts_cancel_requested(session_id, True)
+        elif event.event_type == "error":
+            session_hub.emit_from_thread(session_id, "error", dict(event.data))
         elif event.event_type == "chat" and event.data.get("role") == "user":
             transcript = str(event.data.get("text") or "")
             aux_data = event.data.get("aux_data") or {}
@@ -188,6 +201,7 @@ def create_app(
         segment_index: int,
         segment_count: int,
         audio_bytes: bytes,
+        text: str = "",
     ) -> bool:
         """Send each synthesized TTS segment as one audio payload and wait for playback.
 
@@ -219,9 +233,17 @@ def create_app(
 
         session = engine_manager.get_session(session_id)
         aux_data: dict[str, Any] = {}
+        streaming = False
         if session:
             with session.tts_state_lock:
-                session.current_tts_total_segments = segment_count
+                if session.current_tts_generation_complete:
+                    segment_count = session.current_tts_total_segments
+                if segment_index != len(session.current_tts_sent_texts) + 1:
+                    return False
+                session.current_tts_sent_texts.append(text)
+                streaming = session.current_tts_streaming
+                if streaming:
+                    session.current_tts_text = "".join(session.current_tts_sent_texts)
 
             if segment_index == 1 and session.pending_tts_aux_data:
                 aux_data = dict(session.pending_tts_aux_data)
@@ -252,6 +274,8 @@ def create_app(
             "audio_data",
             {
                 "audio": audio_b64,
+                "text": text,
+                "streaming": streaming,
                 "format": TTS_AUDIO_FORMAT,
                 "utterance_id": utterance_id,
                 "segment_index": segment_index,
@@ -382,18 +406,10 @@ def create_app(
                     aux_data = dict(supplied_aux_data) if isinstance(supplied_aux_data, dict) else {}
                     position = payload.get("playback_position")
                     if isinstance(position, dict):
-                        with session.tts_state_lock:
-                            if (position.get("utterance_id") == session.current_tts_utterance_id
-                                    and session.current_tts_utterance_id > 0
-                                    and position.get("segment_count") == session.current_tts_total_segments):
-                                spoken_string = get_spoken_string(
-                                    session.current_tts_text,
-                                    settings.language_code,
-                                    position.get("completed_units"),
-                                    session.current_tts_total_segments,
-                                )
-                                if spoken_string is not None:
-                                    aux_data["spoken_string"] = spoken_string
+                        spoken_string = engine_manager.spoken_string_for_position(
+                            session_id, position, settings.language_code)
+                        if spoken_string is not None:
+                            aux_data["spoken_string"] = spoken_string
                     if aux_data:
                         _session = engine_manager.get_session(session_id)
                         if _session is not None:
@@ -422,7 +438,7 @@ def create_app(
                     utterance_id = int(payload.get("utterance_id") or 0)
                     segment_index = int(payload.get("segment_index") or 0)
                     segment_count = int(payload.get("segment_count") or 0)
-                    if utterance_id <= 0 or segment_index <= 0 or segment_count <= 0:
+                    if utterance_id <= 0 or segment_index <= 0 or segment_count < 0:
                         await websocket.send_json(
                             {"event": "error", "payload": {"message": "invalid tts playback ack"}}
                         )
@@ -455,7 +471,7 @@ def create_app(
                         total_segments,
                         system_speaking,
                     )
-                    if played_segments >= total_segments:
+                    if total_segments > 0 and played_segments >= total_segments:
                         logger.info(
                             "[WEBSOCKET] utterance playback completed: session=%s utterance=%s",
                             session_id,

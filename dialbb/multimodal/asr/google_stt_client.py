@@ -1,4 +1,5 @@
 from collections.abc import Iterable, Iterator
+from datetime import timedelta
 from itertools import chain
 import threading
 import time
@@ -54,19 +55,37 @@ class GoogleStreamingSttClient:
             ),
         )
 
+        worker_name = threading.current_thread().name
+        stream_started_at = time.monotonic()
+
+        def log_timing(stage: str, audio_offset: timedelta | None = None) -> None:
+            logger.info(
+                "[STT][timing] %s thread=%s elapsed_ms=%.1f audio_offset_ms=%s",
+                stage,
+                worker_name,
+                (time.monotonic() - stream_started_at) * 1000,
+                None if audio_offset is None else round(audio_offset.total_seconds() * 1000, 1),
+            )
+
         def _requests() -> Iterator[cloud_speech.StreamingRecognizeRequest]:
             yield cloud_speech.StreamingRecognizeRequest(
                 recognizer=self.recognizer,
                 streaming_config=streaming_config,
             )
+            first_audio = True
             for chunk in audio_chunks:
                 for offset in range(0, len(chunk), MAX_AUDIO_REQUEST_BYTES):
-                    yield cloud_speech.StreamingRecognizeRequest(
+                    request = cloud_speech.StreamingRecognizeRequest(
                         audio=chunk[offset:offset + MAX_AUDIO_REQUEST_BYTES],
                     )
+                    if first_audio:
+                        log_timing("first_audio_request")
+                        first_audio = False
+                    yield request
 
         try:
             # STT ストリーミングAPIを開始し、音声チャンク列から認識結果ストリームを取得する。
+            log_timing("stream_start")
             responses = self.client.streaming_recognize(requests=_requests())
         except (GoogleAPICallError, RetryError, OSError) as exc:
             # API 呼び出し失敗は ERROR イベントに変換して上位へ返す。
@@ -78,11 +97,15 @@ class GoogleStreamingSttClient:
             return
 
         speech_event_type = cloud_speech.StreamingRecognizeResponse.SpeechEventType
+        first_partial_logged = False
         for response in responses:
             # 音声区間イベント（発話開始/終了）を Main へ通知する。
             if response.speech_event_type == speech_event_type.SPEECH_ACTIVITY_BEGIN:
+                log_timing("speech_started", response.speech_event_offset)
+                first_partial_logged = False
                 yield RecognitionEvent(event_type=RecognitionEventType.SPEECH_STARTED, raw=response)
             elif response.speech_event_type == speech_event_type.SPEECH_ACTIVITY_END:
+                log_timing("speech_ended", response.speech_event_offset)
                 yield RecognitionEvent(event_type=RecognitionEventType.SPEECH_ENDED, raw=response)
 
             # v2 は確定区間の後ろに複数の連続する中間区間を返すことがある。
@@ -93,6 +116,7 @@ class GoogleStreamingSttClient:
                 logger.debug("[STT] result.is_final=%s, alternatives=%s", result.is_final, result.alternatives)
                 alternative = result.alternatives[0]
                 if result.is_final:
+                    log_timing("final_transcript", result.result_end_offset)
                     yield RecognitionEvent(
                         event_type=RecognitionEventType.FINAL_TRANSCRIPT,
                         text=alternative.transcript,
@@ -103,9 +127,13 @@ class GoogleStreamingSttClient:
                     partial_transcripts.append(alternative.transcript)
 
             if partial_transcripts:
+                text = "".join(partial_transcripts)
+                if not first_partial_logged and text.strip():
+                    log_timing("first_partial_transcript")
+                    first_partial_logged = True
                 yield RecognitionEvent(
                     event_type=RecognitionEventType.PARTIAL_TRANSCRIPT,
-                    text="".join(partial_transcripts),
+                    text=text,
                     raw=response,
                 )
 
@@ -129,6 +157,7 @@ def run_stt_worker(
         "websocket" if audio_chunk_queue is not None else "disabled",
     )
     try:
+        client_started_at = time.monotonic()
         try:
             recognizer = GoogleStreamingSttClient(
                 sample_rate=sample_rate,
@@ -143,6 +172,11 @@ def run_stt_worker(
                 )
             )
             return
+        logger.info(
+            "[STT][timing] client_ready thread=%s init_ms=%.1f",
+            threading.current_thread().name,
+            (time.monotonic() - client_started_at) * 1000,
+        )
 
         # --- WebSocket 音声モード（クライアントから音声チャンクを受信） ---
         if audio_chunk_queue is not None:

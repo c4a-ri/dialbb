@@ -20,6 +20,7 @@ blocks:
     # model: google_genai:gemini-3.5-flash-lite
     # temperature: 0.7
     # multi_party: False
+    streaming: true  # 文単位の逐次生成を有効化（省略時は従来の一括生成）
 
 multimodal:  # multimodal server config
   audio_logging: false # 音声ログ保存の有無

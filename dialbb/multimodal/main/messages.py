@@ -2,6 +2,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Any
+from threading import Event
+from uuid import uuid4
 
 
 class RecognitionEventType(str, Enum):
@@ -49,6 +51,8 @@ class DialbbRequest:
     aux_data: dict = field(default_factory=dict)
     # 要求の由来。"final_transcript" / "partial_transcript" / "initial" など。
     source: str = "final_transcript"
+    response_id: str = field(default_factory=lambda: uuid4().hex)
+    cancel_event: Event = field(default_factory=Event, repr=False, compare=False)
 
 
 @dataclass(slots=True)
@@ -62,6 +66,10 @@ class DialbbResponse:
     aux_data: dict = field(default_factory=dict)
     # 応答を引き起こした DialBB 要求の由来。
     source: str = "final_transcript"
+    event_type: str = "complete"  # complete / text / completed / error
+    response_id: str = ""
+    cancel_event: Event = field(default_factory=Event, repr=False, compare=False)
+
 
 
 @dataclass(slots=True)
@@ -72,6 +80,9 @@ class TtsRequest:
     text: str
     # この要求が属する発話ID。合成完了時に古い発話と取り違えないよう明示的に持たせる。
     utterance_id: int = 0
+    streaming: bool = False
+    segment_index: int = 0
+    cancel_event: Event = field(default_factory=Event, repr=False, compare=False)
 
 
 @dataclass(slots=True)
@@ -82,6 +93,8 @@ class TtsResult:
     text: str
     # True の場合は当該テキストの合成処理完了を表す。
     completed: bool
+    utterance_id: int = 0
+    streaming: bool = False
 
 
 @dataclass(slots=True)

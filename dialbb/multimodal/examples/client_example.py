@@ -36,6 +36,7 @@ class PlaybackState:
     stopped_utterance_id: int = 0
     current_utterance_id: int = 0
     segment_count: int = 0
+    streaming: bool = False
     completed_segments: int = 0
     active_segment_index: int = 0
     active_segment_pcm_bytes: int = 0
@@ -44,9 +45,10 @@ class PlaybackState:
     progress_lock: threading.Lock = field(default_factory=threading.Lock)
 
 
-def reset_tts_progress_state(playback_state: PlaybackState, utterance_id: int = 0) -> None:
+def reset_tts_progress_state(playback_state: PlaybackState, utterance_id: int = 0, streaming: bool = False) -> None:
     with playback_state.progress_lock:
         playback_state.current_utterance_id = utterance_id
+        playback_state.streaming = streaming
         playback_state.segment_count = 0
         playback_state.completed_segments = 0
         playback_state.active_segment_index = 0
@@ -127,7 +129,7 @@ def remember_interrupted_system_utterance_position(
     with playback_state.progress_lock:
         if playback_state.pending_playback_position is not None:
             return
-        if not playback_state.current_utterance_id or playback_state.segment_count <= 0:
+        if not playback_state.current_utterance_id or (not playback_state.streaming and playback_state.segment_count <= 0):
             return
 
         completed_units = playback_state.completed_segments
@@ -143,7 +145,8 @@ def remember_interrupted_system_utterance_position(
 
         playback_state.pending_playback_position = {
             "utterance_id": playback_state.current_utterance_id,
-            "completed_units": min(playback_state.segment_count, max(0.0, completed_units)),
+            "completed_units": (max(0.0, completed_units) if playback_state.streaming
+                                else min(playback_state.segment_count, max(0.0, completed_units))),
             "segment_count": playback_state.segment_count,
         }
 
@@ -488,8 +491,15 @@ async def receiver(websocket, playback_queue, playback_state):
         if event == "system_message":
             payload = message.get("payload", {})
             utterance_id = int(payload.get("utterance_id") or 0)
-            reset_tts_progress_state(playback_state, utterance_id)
+            reset_tts_progress_state(playback_state, utterance_id, bool(payload.get("streaming")))
             log_client(f"event system_message: utterance={utterance_id}")
+            continue
+
+        if event == "system_message_completed":
+            payload = message.get("payload", {})
+            with playback_state.progress_lock:
+                if playback_state.current_utterance_id == int(payload.get("utterance_id") or 0):
+                    playback_state.segment_count = int(payload.get("segment_count") or 0)
             continue
 
         if event == "audio_data":

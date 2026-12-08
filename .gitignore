@@ -168,6 +168,8 @@ audio_logs/
 # debug files
 debug_logs/
 config-dbg.yml
+debugs/
+tests/
 
 # debug tools
 /scripts/debug_generate_rows.py

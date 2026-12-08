@@ -59,6 +59,12 @@ class CoreDialogueEngine:
         self._partial_response_interrupted: bool = False
         self._last_status_message: Optional[str] = None
         self._last_partial_transcript: Optional[str] = None
+        self._request_cancel = Event()
+        self._active_cancel = Event()
+        self._stream_response_id = ""
+        self._active_utterance_id = 0
+        self._stream_segments = 0
+        self._pending_stream_responses = []
         # イベント通知コールバック
         self._event_callback: Optional[Callable[[DialogueEvent], Any]] = None
 
@@ -96,6 +102,9 @@ class CoreDialogueEngine:
             return False
 
         logger.info("[CORE] barge-in detected: trigger=%s", trigger)
+        self._active_cancel.set()
+        if self._active_response_source == "partial_transcript":
+            self._partial_response_interrupted = True
         tts_cancel_queue.put("cancel")
         if set_tts_cancel_requested is not None:
             set_tts_cancel_requested(True)
@@ -103,8 +112,19 @@ class CoreDialogueEngine:
         logger.info("[CORE] CORE->TTS cancel sent: trigger=%s", trigger)
         return True
 
+    def cancel_response_generation(self) -> None:
+        self._request_cancel.set()
+        self._active_cancel.set()
+
     def _reset_state(self) -> None:
         """対話開始・終了時に状態変数をリセット"""
+        self.cancel_response_generation()
+        self._request_cancel = Event()
+        self._active_cancel = Event()
+        self._stream_response_id = ""
+        self._active_utterance_id = 0
+        self._stream_segments = 0
+        self._pending_stream_responses = []
         self.session_id = ""
         self.user_speaking = False
         self.user_waiting = False
@@ -137,12 +157,15 @@ class CoreDialogueEngine:
         source: str,
     ) -> None:
         logger.info("[CORE] CORE->DialBB 発話要求送信: source=%s", source)
+        if not self.system_speaking or self._request_cancel is not self._active_cancel:
+            self._request_cancel.set()
+        self._request_cancel = Event()
         dialbb_request_queue.put(
             DialbbRequest(
                 session_id=self.session_id,
                 user_text=text,
                 aux_data=aux_data,
-                source=source,
+                source=source, cancel_event=self._request_cancel,
             )
         )
         if aux_data:
@@ -285,11 +308,15 @@ class CoreDialogueEngine:
             return
 
         self.system_speaking = True
+        self._active_cancel = dialbb_response.cancel_event
+        self._stream_response_id = ""
+        self._barge_in_sent = False
         # コールバック側（サーバ）が採番した utterance_id を受け取り、TTS要求に紐付ける。
         # session側の共有カウンタを合成完了時に読み直すと、連続バージインで
         # 別発話のIDと取り違える恐れがあるため、要求生成時点のIDを固定して渡す。
         utterance_id = self._emit_event(DialogueEvent(event_type="chat", data={"role": "system", "text": system_text,
                                                                 "aux_data": dict(dialbb_response.aux_data or {}),}))
+        self._active_utterance_id = int(utterance_id or 0)
         logger.info("[CORE] CORE->TTS 合成要求送信. system_speaking=%s, is_final_response=%s", self.system_speaking, self.is_final_response)
         self._emit_status("音声合成中")
         tts_request_queue.put(
@@ -297,6 +324,7 @@ class CoreDialogueEngine:
                 session_id=self.session_id,
                 text=system_text,
                 utterance_id=int(utterance_id) if utterance_id else 0,
+                cancel_event=dialbb_response.cancel_event,
             )
         )
         if self.is_final_response:
@@ -309,7 +337,15 @@ class CoreDialogueEngine:
         tts_request_queue: Queue,
         stt_enabled_event: Event,
     ) -> bool:
-        if self.user_speaking or self._pending_dialbb_response is None:
+        if self.user_speaking:
+            return False
+        if self._pending_stream_responses:
+            pending, self._pending_stream_responses = self._pending_stream_responses, []
+            for response in pending:
+                self.process_dialbb_response(response, conversation_active_event,
+                                             tts_request_queue, stt_enabled_event)
+            return True
+        if self._pending_dialbb_response is None:
             return False
 
         pending_response = self._pending_dialbb_response
@@ -362,7 +398,7 @@ class CoreDialogueEngine:
         logger.info("[CORE] CORE->DialBB reset request sent")
         self._emit_status("システム応答待ち")
         dialbb_request_queue.put(
-            DialbbRequest(session_id="", user_text="", is_initial=True)
+            DialbbRequest(session_id="", user_text="", is_initial=True, cancel_event=self._request_cancel)
         )
 
     def process_end_command(
@@ -488,7 +524,8 @@ class CoreDialogueEngine:
             if merged_with_pending:
                 self._send_pending_final_request(dialbb_request_queue)
             elif self._partial_barge_in_request_sent:
-                if self.system_speaking and self._active_response_source == "partial_transcript":
+                if (self.system_speaking and self._active_response_source == "partial_transcript"
+                        and not self._active_cancel.is_set()):
                     logger.info("[CORE] holding final_transcript until the partial_transcript response completes")
                     if not self._pending_final_request_waiting_for_merge:
                         self._schedule_final_request(text, aux_data, response_delay)
@@ -510,6 +547,7 @@ class CoreDialogueEngine:
             self._partial_barge_in_request_sent = False
             self._partial_response_interrupted = False
             if stop_at_barge_in and tts_cancel_queue is not None and self.system_speaking and not self.is_final_response:
+                self._active_cancel.set()
                 tts_cancel_queue.put("cancel")
                 if set_tts_cancel_requested is not None:
                     set_tts_cancel_requested(True)
@@ -535,6 +573,15 @@ class CoreDialogueEngine:
         stt_enabled_event: Event,
     ) -> None:
         """DialBB 応答を処理"""
+        if dialbb_response.cancel_event.is_set() or not conversation_active_event.is_set():
+            return
+        if dialbb_response.event_type != "complete":
+            if self.user_speaking and dialbb_response.source != "partial_transcript":
+                self._pending_stream_responses.append(dialbb_response)
+                return
+            self._process_stream_response(dialbb_response, tts_request_queue, stt_enabled_event,
+                                          conversation_active_event)
+            return
         logger.info("[CORE] CORE<-DialBB: response received")
         logger.debug("[CORE] DialBB response: source=%s text=%s", dialbb_response.source, dialbb_response.system_text)
         if self.user_speaking and dialbb_response.source != "partial_transcript":
@@ -551,6 +598,52 @@ class CoreDialogueEngine:
             stt_enabled_event,
         )
 
+    def _process_stream_response(self, response, tts_queue, stt_enabled, active):
+        if response.event_type == "error":
+            response.cancel_event.set()
+            self._emit_event(DialogueEvent("error", {"source": "DialBB", "message": response.system_text}))
+            if response.response_id == self._stream_response_id:
+                self._emit_event(DialogueEvent("stream_cancel", {"utterance_id": self._active_utterance_id}))
+            self.system_speaking = False
+            self.user_waiting = True
+            self.user_wait_start_time = time.monotonic()
+            stt_enabled.set()
+            return
+        if response.event_type == "text":
+            if response.response_id != self._stream_response_id:
+                self.session_id = response.session_id
+                self._stream_response_id = response.response_id
+                self._active_cancel = response.cancel_event
+                self._active_response_source = response.source
+                self._barge_in_sent = False
+                self._stream_segments = 0
+                self.system_speaking = True
+                self.user_waiting = False
+                self.user_wait_start_time = None
+                utterance_id = self._emit_event(DialogueEvent("chat", {
+                    "role": "system", "text": "", "streaming": True}))
+                self._active_utterance_id = int(utterance_id or 0)
+            for sentence in [response.system_text]:
+                self._stream_segments += 1
+                tts_queue.put(TtsRequest(self.session_id, sentence, self._active_utterance_id,
+                    streaming=True, segment_index=self._stream_segments, cancel_event=response.cancel_event))
+            self._emit_status("音声合成中")
+            return
+        if response.event_type == "completed":
+            if response.response_id != self._stream_response_id:
+                # An empty generation has not started an utterance yet.
+                self._start_system_response(DialbbResponse(
+                    response.session_id, response.system_text,
+                    response.is_final, response.aux_data, response.source,
+                    response_id=response.response_id, cancel_event=response.cancel_event), active, tts_queue, stt_enabled)
+                return
+            self.is_final_response = response.is_final
+            if response.is_final:
+                stt_enabled.clear()
+            self._emit_event(DialogueEvent("stream_completed", {
+                "utterance_id": self._active_utterance_id, "segment_count": self._stream_segments,
+                "aux_data": response.aux_data}))
+
     def process_tts_result(
         self,
         tts_result: TtsResult,
@@ -559,6 +652,13 @@ class CoreDialogueEngine:
         dialbb_request_queue: Queue,
     ) -> None:
         """TTS 完了を処理"""
+        if tts_result.utterance_id and tts_result.utterance_id != self._active_utterance_id:
+            return
+        if tts_result.streaming and tts_result.completed:
+            return
+        if tts_result.streaming:
+            self._active_cancel.set()
+            self._emit_event(DialogueEvent("stream_cancel", {"utterance_id": self._active_utterance_id}))
         logger.info("[CORE] CORE<-TTS 結果受信")
         if tts_result.completed:
             logger.info("[CORE] TTS 合成処理完了。再生完了通知を待機します")
@@ -584,7 +684,8 @@ class CoreDialogueEngine:
         stt_enabled_event: Event,
     ) -> None:
         """TTS 再生完了を処理"""
-        if not playback_event.completed:
+        if (not playback_event.completed or playback_event.utterance_id != self._active_utterance_id
+                or self._active_cancel.is_set()):
             return
 
         logger.info(
@@ -774,6 +875,7 @@ class CoreDialogueEngine:
                 if sleep_time > 0:
                     time.sleep(sleep_time)
         finally:
+            self.cancel_response_generation()
             logger.info(
                 "[CORE] run exit: thread=%s session_id=%s stop_event=%s active=%s system_speaking=%s user_waiting=%s",
                 threading.current_thread().name,

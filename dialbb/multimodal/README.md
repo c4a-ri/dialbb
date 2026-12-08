@@ -41,6 +41,27 @@ Speech-to-Text v2 は Application Default Credentials（ADC）で解決される
 8. クライアントは各音声セグメントの再生完了後に `tts_segment_playback_done` を返します。サーバはこの通知を待ってから次のセグメントを送ります。
 9. DialBB が最終応答を返した場合は、その再生完了後に `final` イベントを出して対話を終了状態へ遷移させます。
 
+### LLMDialogue のストリーミング
+
+`LLMDialogue` のブロック設定で `streaming: true` にすると有効になります。`streaming: false` または省略時は一括生成です。
+
+`LLMDialogue` は LangChain の `stream()` API を使い、応答を文単位で呼び出し元に返します。呼び出し元のマルチモーダルサーバは、受け取った文を順次音声に変換し、フロントエンドに送信します。ユーザーは応答全体の生成が終わる前に最初の文を聞けるため、対話の待ち時間を短く感じられます。
+
+ストリーミングでは、`DialogueProcessor.process()` が戻ったあとに呼び出し元が文を受け取ります。後続ブロックが実行される時点では応答本文がまだ空なので、`LLMDialogue` を最後のブロックに置きます。DialBB は応答本文を `system_utterance` から、文を順に取り出すためのストリームを `aux_data` から取得するため、`output` は次のように設定します。
+
+```yaml
+blocks:
+  - name: llm_dialogue
+        ：
+    output:
+      system_utterance: system_utterance
+      aux_data: aux_data
+        ：
+    streaming: true
+```
+
+左側はブロックの出力名、右側はその値を書き込む共有データのキーです。上記の条件は `streaming: true` の場合に初期化時にチェックされます。
+
 ### バージイン
 
 - システム発話中に STT の中間認識または確定認識が入ると、Core engine は TTS 停止を要求します。
@@ -58,6 +79,10 @@ Speech-to-Text v2 は Application Default Credentials（ADC）で解決される
 - `audio_logging` が有効な場合、ユーザ音声とシステム音声を `audio_logs/<session_id>/` に保存します。
 - ユーザ音声は確定認識時に 1 発話分をまとめて WAV 保存します。
 - システム音声は送信セグメントごとに保存し、`manifest.jsonl` にメタデータを追記します。
+- 音声ログ再生ツールで対話を流れで確認できます
+```sh
+python ./dialbb/multimodal/examples/replay_audio_logs.py audio_logs/<session_id>/manifest.jsonl
+```
 
 ## 起動方法
 

@@ -25,7 +25,7 @@ import re
 
 KEY_CLASS: str = 'class'
 
-OUTPUT_TEXT_PATTERN = re.compile(r'^(?P<utterance>.*?)\s*\((?P<kv_part>.*)\)$')
+OUTPUT_TEXT_PATTERN = re.compile(r'^(?P<utterance>.*)\s*\((?P<kv_part>.*)\)$', re.DOTALL)
 PAIR_PATTERN = re.compile(r'^\s*(?P<key>[A-Za-z0-9_]+)\s*:\s*(?P<value>.+?)\s*$')
 
 

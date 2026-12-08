@@ -175,6 +175,7 @@ def run_tts_worker(
     language_code: str = _LANGUAGE_CODE,
     voice_name: str | None = None,
     speaking_rate: float = 1.0,
+    audio_segment_send_callback: Callable[[int, int, int, bytes, str], bool] | None = None,
 ) -> None:
     """Speech synthesis worker thread backed by Google Cloud TTS.
 
@@ -194,7 +195,7 @@ def run_tts_worker(
         if conversation_active_event is None:
             active_event.set()
 
-        if audio_send_callback is None:
+        if audio_send_callback is None and audio_segment_send_callback is None:
             logger.error("[TTS] can't send speech because audio_send_callback is not set.")
             return
 
@@ -204,7 +205,9 @@ def run_tts_worker(
             except Empty:
                 continue
 
-            if tts_cancel_queue is not None:
+            if request.cancel_event.is_set():
+                continue
+            if tts_cancel_queue is not None and (not request.streaming or request.segment_index == 1):
                 while True:
                     try:
                         tts_cancel_queue.get_nowait()
@@ -214,12 +217,14 @@ def run_tts_worker(
             logger.info("[TTS] TTS<-MAIN request to synthesize received.")
             logger.debug("[TTS] request.text=%s", request.text)
 
-            segments = split_tts_segments(request.text)
-            total_segments: int = len(segments)
+            segments = [request.text] if request.streaming else split_tts_segments(request.text)
+            total_segments: int = 0 if request.streaming else len(segments)
 
             completed = True
             for segment_index, segment in enumerate(segments, start=1):
-                if stop_event.is_set() or not active_event.is_set():
+                if request.streaming:
+                    segment_index = request.segment_index
+                if stop_event.is_set() or not active_event.is_set() or request.cancel_event.is_set():
                     logger.debug("[TTS] canceled: %s", segment)
                     completed = False
                     break
@@ -265,23 +270,32 @@ def run_tts_worker(
                         completed = False
                         break
 
-                if not audio_send_callback(request.utterance_id, segment_index, total_segments, audio_bytes):
+                if request.cancel_event.is_set():
+                    completed = False
+                    break
+                if audio_segment_send_callback is not None:
+                    sent = audio_segment_send_callback(request.utterance_id, segment_index, total_segments, audio_bytes, segment)
+                else:
+                    sent = audio_send_callback(request.utterance_id, segment_index, total_segments, audio_bytes)
+                if not sent:
                     logger.info("[TTS] audio send interrupted: segment=%d/%d", segment_index, total_segments)
                     completed = False
                     break
 
+            if not completed:
+                request.cancel_event.set()
             tts_result_queue.put(
                 TtsResult(
                     session_id=request.session_id,
                     text=request.text,
-                    completed=completed,
+                    completed=completed, utterance_id=request.utterance_id, streaming=request.streaming,
                 )
             )
             logger.info("[TTS] TTS->MAIN 結果送信")
             if completed:
                 logger.debug("[TTS] 合成完了: %s", request.text)
 
-            if cancel_state_clear_callback is not None:
+            if cancel_state_clear_callback is not None and not request.streaming:
                 cancel_state_clear_callback(request.session_id)
     finally:
         logger.info(
