@@ -52,7 +52,9 @@ class Hub:
             if not isinstance(name, str) or not name.strip():
                 return {"error": "participant name must be a nonempty string"}
             if sid in self.joined:
-                return {"ok": True} if self.joined[sid] == name else {"error": "already joined with another name"}
+                if self.joined[sid] != name:
+                    return {"error": "already joined with another name"}
+                return {"ok": True, "turn": self._turns}
             if name in self.joined.values() and self.joined.get(sid) != name:
                 return {"error": "participant already joined"}
             self.joined[sid] = name
@@ -60,7 +62,7 @@ class Hub:
             print(f"{name} joined.", flush=True)
             self.sio.emit("participant_joined", {"speaker": name, "participants": self.participants},
                           room="participants")
-            return {"ok": True}
+            return {"ok": True, "turn": self._turns}
 
     def utterance(self, sid, data):
         with self.lock:
@@ -71,9 +73,11 @@ class Hub:
             utterance = data.get("utterance")
             if not isinstance(utterance, str) or not utterance.strip():
                 return {"error": "empty utterance"}
-            message = {"speaker": self.joined[sid], "utterance": utterance,
-                       "participants": self.participants}
+            if "expected_turn" in data and data["expected_turn"] != self._turns:
+                return {"superseded": True}
             self._turns += 1
+            message = {"speaker": self.joined[sid], "utterance": utterance,
+                       "participants": self.participants, "turn": self._turns}
             print(f"{message['speaker']}: {utterance}", flush=True)
             if self._finished:
                 self._send_final_utterance(message)

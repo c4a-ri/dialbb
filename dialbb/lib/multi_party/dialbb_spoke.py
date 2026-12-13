@@ -26,6 +26,8 @@ class DialBBSpoke:
         self.participants = []
         self._state_lock = RLock()
         self._next_silence_at = None
+        self._last_turn = 0
+        self._silence_interrupted = False
         self._conversation_ended = Event()
         self.sio = socketio.Client(reconnection=False)
         self.events = Queue()
@@ -45,6 +47,9 @@ class DialBBSpoke:
             # the timer immediately, even while a DialBB request is running.
             if kind == "utterance" and data.get("utterance", "").strip() and self.silence_timeout:
                 self._next_silence_at = time.monotonic() + self.silence_timeout
+                self._last_turn = max(self._last_turn, data.get("turn", 0))
+                if data["speaker"] != self.my_name:
+                    self._silence_interrupted = True
             self.events.put((kind, data))
 
     def _finish_conversation(self):
@@ -63,8 +68,9 @@ class DialBBSpoke:
                     or time.monotonic() < self._next_silence_at):
                 return None
             self._next_silence_at = time.monotonic() + self.silence_timeout
+            self._silence_interrupted = False
             return ("silence", {"speaker": "", "utterance": SILENCE,
-                                "participants": list(self.participants)})
+                                "participants": list(self.participants), "turn": self._last_turn})
 
     def connect(self, hub_url, *, background=False):
         self.sio.connect(hub_url)
@@ -100,21 +106,35 @@ class DialBBSpoke:
             raise RuntimeError(result["error"])
         with self._state_lock:
             if self.silence_timeout:
+                self._last_turn = max(self._last_turn, (result or {}).get("turn", 0))
                 self._next_silence_at = time.monotonic() + self.silence_timeout
         self._send_response(response)
 
-    def _send_response(self, response):
-        if self._conversation_ended.is_set():
-            return
+    def _send_response(self, response, *, expected_turn=None):
+        if self._conversation_ended.is_set() or not self.sio.connected:
+            return False
         utterance = response.get("system_utterance")
-        if utterance and self.sio.connected:
-            result = self.sio.call("utterance", {"speaker": self.my_name, "utterance": utterance})
+        if utterance:
+            data = {"speaker": self.my_name, "utterance": utterance}
+            if expected_turn is not None:
+                data["expected_turn"] = expected_turn
+            result = self.sio.call("utterance", data)
             if result and result.get("conversation_ended"):
                 self._finish_conversation()
+                return False
             elif result and result.get("error"):
                 raise RuntimeError(result["error"])
-        elif self.sio.connected:
+            if result and result.get("superseded"):
+                return False
+        else:
             print(f"{self.my_name}: waiting (no utterance).", flush=True)
+        return True
+
+    def _accept_silence_response(self, response, expected_turn):
+        with self._state_lock:
+            if self._silence_interrupted:
+                return False
+        return self._send_response(response, expected_turn=expected_turn)
 
     def _process_events(self):
         # Socket.IO callbacks run in separate threads. Process all DialBB requests
@@ -141,16 +161,19 @@ class DialBBSpoke:
                 utterance = JOINED if kind == "joined" else LEFT if kind == "left" else data["utterance"]
                 aux_data = {"participants": list(data["participants"])}
                 print(f"{self.my_name}: processing {kind} from {data['speaker'] or 'silence timer'}...", flush=True)
-                response = self.dialogue_processor.process({
+                request = {
                     "user_id": data["speaker"], "user_utterance": utterance,
                     "session_id": self.session_id,
                     "aux_data": aux_data,
-                })
-                self._send_response(response)
+                }
                 if kind == "silence":
-                    # Never queue repeated timeouts during a slow LLM call.
+                    self.dialogue_processor.process(
+                        request, accept_response=lambda response: self._accept_silence_response(response, data["turn"]))
                     with self._state_lock:
-                        self._next_silence_at = time.monotonic() + self.silence_timeout
+                        if not self._silence_interrupted:
+                            self._next_silence_at = time.monotonic() + self.silence_timeout
+                else:
+                    self._send_response(self.dialogue_processor.process(request))
             except (Exception, SystemExit) as error:
                 if self._conversation_ended.is_set():
                     return
