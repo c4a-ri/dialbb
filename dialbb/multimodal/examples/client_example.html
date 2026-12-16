@@ -292,9 +292,13 @@
                 const message = JSON.parse(event.data);
 
                 if (message.event === 'system_message') {
-                    resetTtsProgressState(message.payload.utterance_id || 0);
+                    resetTtsProgressState(message.payload.utterance_id || 0, Boolean(message.payload.streaming));
                     pendingPlaybackPosition = null;
                     log(`🗣️ システム発話開始 (utterance=${message.payload.utterance_id})`);
+                } else if (message.event === 'system_message_completed') {
+                    if (ttsProgressState.utteranceId === message.payload.utterance_id) {
+                        ttsProgressState.segmentCount = message.payload.segment_count;
+                    }
                 } else if (message.event === 'audio_data') {
                     // TTS 音声データを受信して再生キューに追加
                     enqueueAudio(
@@ -535,6 +539,7 @@
         let pendingPlaybackPosition = null;
         const ttsProgressState = {
             utteranceId: 0,
+            streaming: false,
             segmentCount: 0,
             completedSegments: 0,
             activeSegmentIndex: 0,
@@ -542,8 +547,9 @@
             activeSegmentDuration: 0,
         };
 
-        function resetTtsProgressState(utteranceId = 0) {
+        function resetTtsProgressState(utteranceId = 0, streaming = false) {
             ttsProgressState.utteranceId = utteranceId;
+            ttsProgressState.streaming = streaming;
             ttsProgressState.segmentCount = 0;
             ttsProgressState.completedSegments = 0;
             ttsProgressState.activeSegmentIndex = 0;
@@ -559,7 +565,7 @@
         }
 
         function getSystemUtterancePlaybackPosition() {
-            if (!ttsProgressState.utteranceId || ttsProgressState.segmentCount <= 0) {
+            if (!ttsProgressState.utteranceId || (!ttsProgressState.streaming && ttsProgressState.segmentCount <= 0)) {
                 return null;
             }
 
@@ -582,7 +588,8 @@
                 );
             }
 
-            return Math.min(ttsProgressState.segmentCount, Math.max(0, completedUnits));
+            return ttsProgressState.streaming ? Math.max(0, completedUnits)
+                : Math.min(ttsProgressState.segmentCount, Math.max(0, completedUnits));
         }
 
         function rememberInterruptedSystemUtterancePosition(reason) {

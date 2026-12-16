@@ -148,6 +148,10 @@ flowchart LR
 | is_final | bool | True の場合、対話の最終応答（以降のユーザー入力を受け付けない） |
 | aux_data | dict | システム応答に付随する追加情報 |
 
+`event_type` は一括応答の `complete`、逐次応答の `text`（文追加）、`completed`（生成完了）、
+`error`（失敗）です。`response_id` と共有の `cancel_event` で一つの応答を識別・中断します。
+ジェネレーターはDialBBワーカー内で消費し、このキューには格納しません。
+
 ### 3.5 TtsRequest
 
 使用Queue：tts_request_queue（CORE -> TTS）
@@ -156,6 +160,9 @@ flowchart LR
 | --- | --- | --- |
 | session_id | str | セッション識別子 |
 | text | str | 合成対象テキスト |
+
+逐次応答では `streaming=True` と同じ `utterance_id`、通し番号の `segment_index` を指定します。
+`cancel_event` が設定された要求は合成・送信しません。本文と対応するWAVをペアで送信します。
 
 ### 3.6 TtsResult
 
@@ -166,6 +173,11 @@ flowchart LR
 | session_id | str | セッション識別子 |
 | text | str | 合成テキスト |
 | completed | bool | 合成完了フラグ |
+| utterance_id | int | 結果が属する発話ID |
+| streaming | bool | True の場合は一つの合成単位の結果 |
+
+逐次応答の `completed=True` は発話全体の完了を意味しません。生成終了と全WAVの再生完了を
+待ちます。`spoken_string` は既存のAUX_DATA経路を通り、次ターンの履歴補正で使われます。
 
 ## 4. シーケンス（実装準拠）
 

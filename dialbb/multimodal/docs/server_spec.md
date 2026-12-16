@@ -397,7 +397,7 @@ DialBB worker はこの値をユーザ発話とともに DialBB リクエスト�
 
 - `utterance_id > 0`
 - `segment_index > 0`
-- `segment_count > 0`
+- `segment_count >= 0`（0は逐次生成中で総数未確定）
 
 条件を満たさない場合:
 
@@ -461,6 +461,19 @@ DialBB worker はこの値をユーザ発話とともに DialBB リクエスト�
   }
 }
 ```
+
+### 逐次生成のテキスト・音声と再生位置
+
+`audio_data.payload.text` と `audio`（Base64 WAV）は一つのメッセージで送ります。
+`streaming: true` は逐次生成を示し、生成途中の `segment_count: 0` を許容します。
+ブラウザは再生開始時に本文を同じ発話IDの吹き出しへ追加します。
+`system_message` は `paired_audio: true` と空本文で発話開始のみを通知し、
+`system_message_completed` は確定した総数と `aux_data` を通知します。
+
+`playback_position` の既存フィールドは維持します。逐次生成中の `completed_units` は総数に
+依存しない再生位置で、サーバは送信セグメントの本文から `spoken_string` を算出します。
+`aux_data.spoken_string` をDialBBへ渡して直前の履歴を補正する処理は従来どおりです。
+非ストリーミング時の再生位置計算も従来どおりです。
 
 ### 8.2 `audio_data`
 

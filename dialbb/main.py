@@ -143,6 +143,11 @@ class DialogueProcessor:
             block_object = block_class(block_config, config, CONFIG_DIR)  # create block (instance of block class)
             if not isinstance(block_object, AbstractBlock):
                 raise Exception(f"{block_config[KEY_BLOCK_CLASS]} is not a subclass of AbstractBlock.")
+            if getattr(block_object, "_streaming", False):
+                if (block_config is not self._block_configs[-1]
+                        or block_config.get("output", {}).get("system_utterance") != "system_utterance"
+                        or block_config.get("output", {}).get("aux_data") != "aux_data"):
+                    raise ValueError("Streaming LLMDialogue must be last and map system_utterance and aux_data directly")
             block = BlockInfo(block_object=block_object, block_config=block_config)
             self._blocks.append(block)
         # todo check the formats of input of the first block and output of the last block
@@ -157,6 +162,7 @@ class DialogueProcessor:
             self._sessions2data: Dict[str, Dict[str, Any]] = {}
         self._session_count = count(1)
         self._session_locks = tuple(Lock() for _ in range(64))
+        self._active_streams: dict[str, object] = {}
 
         self._logger = get_logger("main")
 
@@ -195,7 +201,7 @@ class DialogueProcessor:
             session_id = "dialbb_session" + str(next(self._session_count))
         return session_id
 
-    def process(self, request: Dict[str, Any], initial: bool = False) -> Dict[str, Any]:
+    def process(self, request: Dict[str, Any], initial: bool = False, *, cancel_event=None) -> Dict[str, Any]:
         """
         main process of DialBB application
         DialBBのメインプロセス．詳細はドキュメント参照
@@ -203,17 +209,21 @@ class DialogueProcessor:
                         各ターンでのリクエスト (ユーザ発話を含む）
         :param initial: whether this is the first turn
                         最初のターンかどうか
-        :return: response including system utterance
-                 レスポンス　（システム発話を含む）
+        :param cancel_event: optional threading.Event for stopping streaming generation
+        :return: a dictionary. With streaming enabled, aux_data contains a
+                 synchronous system_utterance_stream generator. Consume or close
+                 it before the next turn; its finalizer commits history and session_data.
         """
 
         blackboard = copy.deepcopy({key: value for key, value in request.items() if key != KEY_SESSION_DATA})
         session_id = self._generate_session_id() if initial else blackboard[KEY_SESSION_ID]
         # Keep the read, block processing, and save together for concurrent turns.
         with self._session_locks[hash(session_id) % len(self._session_locks)]:
-            return self._process_turn(blackboard, session_id, initial)
+            if session_id in self._active_streams:
+                raise RuntimeError("Consume or close the previous response stream before the next turn")
+            return self._process_turn(blackboard, session_id, initial, cancel_event)
 
-    def _process_turn(self, blackboard: Dict[str, Any], session_id: str, initial: bool) -> Dict[str, Any]:
+    def _process_turn(self, blackboard: Dict[str, Any], session_id: str, initial: bool, cancel_event=None) -> Dict[str, Any]:
         if initial:  # first turn
             self._log_info(f"new session started.", session_id=session_id)
             blackboard[KEY_SESSION_ID] = session_id
@@ -247,6 +257,8 @@ class DialogueProcessor:
                 if key_in_blackboard not in blackboard:
                     self._log_warning(f"key '{key_in_blackboard}' is not in the blackboard.", session_id=session_id)
                 input_to_block[key_in_input] = blackboard.get(key_in_blackboard, None)
+            if getattr(block.block_object, "_streaming", False):
+                input_to_block["_stream_cancel_event"] = cancel_event
             # call each block's process method
             output_from_block = block.block_object.process(input_to_block, session_id=session_id)
             for key_in_output, key_in_blackboard in block.block_config['output'].items():
@@ -260,9 +272,6 @@ class DialogueProcessor:
                 blackboard[key_in_blackboard] = value
             self._log_debug(f"blackboard: " + str(blackboard), session_id=session_id)
 
-        history.append({"speaker": "system",
-                        "aux_data": blackboard.get('aux_data', {}),
-                        "utterance": blackboard.get('system_utterance', "")})
         # create response from the blackboard
         response = {"system_utterance": blackboard.get('system_utterance', ""),
                     "session_id": blackboard['session_id'],
@@ -270,8 +279,50 @@ class DialogueProcessor:
                     "final": blackboard.get('final', False),
                     "aux_data": blackboard.get("aux_data", {})}
 
-        self._save_session(session_id, history, blackboard[KEY_SESSION_DATA])
+        stream = (response.get("aux_data") or {}).get("system_utterance_stream")
+        if stream is None:
+            history.append({"speaker": "system", "aux_data": response["aux_data"],
+                            "utterance": response["system_utterance"]})
+            self._save_session(session_id, history, blackboard[KEY_SESSION_DATA])
+        else:
+            ticket = object()
+            self._active_streams[session_id] = ticket
+            wrapped = self._record_stream(stream, response, history, blackboard[KEY_SESSION_DATA],
+                                          session_id, ticket, cancel_event)
+            # Prime only the finalizer. LLM/network work still starts on iteration.
+            next(wrapped)
+            response["aux_data"]["system_utterance_stream"] = wrapped
         return response
+
+    def _record_stream(self, stream, response, history, session_data, session_id, ticket, cancel_event):
+        parts = []
+        try:
+            yield None  # consumed internally by process()
+            while cancel_event is None or not cancel_event.is_set():
+                try:
+                    text = next(stream)
+                except StopIteration:
+                    break
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                parts.append(text)
+                yield text
+        finally:
+            try:
+                stream.close()
+            finally:
+                with self._session_locks[hash(session_id) % len(self._session_locks)]:
+                    if self._active_streams.get(session_id) is ticket:
+                        try:
+                            aux_data = {key: value for key, value in response["aux_data"].items()
+                                        if key != "system_utterance_stream"}
+                            response["aux_data"].pop("system_utterance_stream", None)
+                            response["system_utterance"] = "".join(parts).strip()
+                            history.append({"speaker": "system", "aux_data": copy.deepcopy(aux_data),
+                                            "utterance": response["system_utterance"]})
+                            self._save_session(session_id, history, session_data)
+                        finally:
+                            del self._active_streams[session_id]
 
     def _log_debug(self, message: str, session_id: str = "unknown") -> None:
         self._logger.debug(f"session: {session_id}, {message}")

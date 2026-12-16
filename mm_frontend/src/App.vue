@@ -9,6 +9,8 @@ type WebAudioWindow = Window & {
 
 interface AudioPayload {
   audio: string
+  text: string
+  streaming: boolean
   utteranceId: number
   segmentIndex: number
   segmentCount: number
@@ -17,6 +19,7 @@ interface AudioPayload {
 interface ChatMessage {
   role: 'user' | 'system'
   text: string
+  utteranceId?: number
 }
 
 const MIC_VISUAL_BOOST = 2.6
@@ -78,6 +81,7 @@ let stoppedUtteranceId = 0
 let pendingPlaybackPosition: Record<string, number> | null = null
 const ttsProgressState = {
   utteranceId: 0,
+  streaming: false,
   segmentCount: 0,
   completedSegments: 0,
   activeSegmentIndex: 0,
@@ -225,8 +229,9 @@ function base64ToArrayBuffer(base64: string): ArrayBuffer {
   return bytes.buffer
 }
 
-function resetTtsProgressState(utteranceId = 0): void {
+function resetTtsProgressState(utteranceId = 0, streaming = false): void {
   ttsProgressState.utteranceId = utteranceId
+  ttsProgressState.streaming = streaming
   ttsProgressState.segmentCount = 0
   ttsProgressState.completedSegments = 0
   ttsProgressState.activeSegmentIndex = 0
@@ -241,7 +246,7 @@ function ensureTtsProgressUtterance(utteranceId: number): void {
 }
 
 function getSystemUtterancePlaybackPosition(): number | null {
-  if (!ttsContext || !ttsProgressState.utteranceId || ttsProgressState.segmentCount <= 0) {
+  if (!ttsContext || !ttsProgressState.utteranceId || (!ttsProgressState.streaming && ttsProgressState.segmentCount <= 0)) {
     return null
   }
 
@@ -257,7 +262,8 @@ function getSystemUtterancePlaybackPosition(): number | null {
     )
   }
 
-  return Math.min(ttsProgressState.segmentCount, Math.max(0, completedUnits))
+  return ttsProgressState.streaming ? Math.max(0, completedUnits)
+    : Math.min(ttsProgressState.segmentCount, Math.max(0, completedUnits))
 }
 
 function rememberInterruptedSystemUtterancePosition(reason: string): void {
@@ -282,6 +288,7 @@ function consumeInterruptedPlaybackPosition(): Record<string, number> | null {
 
 function enqueueAudio(payload: AudioPayload): void {
   ensureTtsProgressUtterance(payload.utteranceId)
+  ttsProgressState.streaming = payload.streaming
   ttsProgressState.segmentCount = Math.max(ttsProgressState.segmentCount, payload.segmentCount)
   playbackQueue.push(payload)
   void drainPlaybackQueue()
@@ -389,6 +396,18 @@ async function drainPlaybackQueue(): Promise<void> {
           ttsProgressState.activeSegmentStartTime = ttsContext.currentTime
           ttsProgressState.activeSegmentDuration = decodedBuffer.duration
           source.start()
+          if (item.text) {
+            const chat = chatMessages.value.find(message => message.utteranceId === item.utteranceId)
+            if (chat) chat.text += item.text
+            else {
+              chatMessages.value.push({ role: 'system', text: item.text, utteranceId: item.utteranceId })
+              if (chatMessages.value.length > 10) chatMessages.value.shift()
+            }
+            void nextTick(() => {
+              const overlay = chatOverlayRef.value
+              if (overlay) overlay.scrollTop = overlay.scrollHeight
+            })
+          }
         })
 
         if (currentGeneration !== playbackGeneration) {
@@ -412,6 +431,7 @@ async function drainPlaybackQueue(): Promise<void> {
     }
   } finally {
     playbackDraining = false
+    if (playbackQueue.length > 0 && ttsContext) void drainPlaybackQueue()
   }
 }
 
@@ -424,9 +444,17 @@ function setupSocketHandlers(ws: WebSocket): void {
 
     if (message.event === 'system_message') {
       const payload = message.payload || {}
-      resetTtsProgressState(Number(payload.utterance_id || 0))
+      resetTtsProgressState(Number(payload.utterance_id || 0), Boolean(payload.streaming))
       pendingPlaybackPosition = null
-      pushChatMessage('system', String(payload.text || ''))
+      if (!payload.paired_audio) pushChatMessage('system', String(payload.text || ''))
+      return
+    }
+
+    if (message.event === 'system_message_completed') {
+      const payload = message.payload || {}
+      if (Number(payload.utterance_id) === ttsProgressState.utteranceId) {
+        ttsProgressState.segmentCount = Number(payload.segment_count || 0)
+      }
       return
     }
 
@@ -440,6 +468,8 @@ function setupSocketHandlers(ws: WebSocket): void {
       const payload = message.payload || {}
       enqueueAudio({
         audio: String(payload.audio || ''),
+        text: String(payload.text || ''),
+        streaming: Boolean(payload.streaming),
         utteranceId: Number(payload.utterance_id || 0),
         segmentIndex: Number(payload.segment_index || 0),
         segmentCount: Number(payload.segment_count || 0)

@@ -13,6 +13,8 @@
 - audio log worker（`audio_logging` 有効時のみ）
 
 Google Cloud Speech-to-Text と Google Cloud Text-to-Speech を利用するため、実行環境では Google Cloud の認証情報が必要です。
+Speech-to-Text v2 は Application Default Credentials（ADC）で解決されるプロジェクトを使用します。プロジェクトを指定する場合は `GOOGLE_CLOUD_PROJECT` を設定してください。
+そのプロジェクトで実行時の認証主体に `speech.recognizers.recognize` 権限が必要です（例: `roles/speech.client`）。暗黙の Recognizer（`_`）を使うため、Recognizer の事前作成は不要です。
 
 ## 主要モジュール
 
@@ -39,6 +41,27 @@ Google Cloud Speech-to-Text と Google Cloud Text-to-Speech を利用するた�
 8. クライアントは各音声セグメントの再生完了後に `tts_segment_playback_done` を返します。サーバはこの通知を待ってから次のセグメントを送ります。
 9. DialBB が最終応答を返した場合は、その再生完了後に `final` イベントを出して対話を終了状態へ遷移させます。
 
+### LLMDialogue のストリーミング
+
+`LLMDialogue` のブロック設定で `streaming: true` にすると有効になります。`streaming: false` または省略時は一括生成です。
+
+`LLMDialogue` は LangChain の `stream()` API を使い、応答を文単位で呼び出し元に返します。呼び出し元のマルチモーダルサーバは、受け取った文を順次音声に変換し、フロントエンドに送信します。ユーザーは応答全体の生成が終わる前に最初の文を聞けるため、対話の待ち時間を短く感じられます。
+
+ストリーミングでは、`DialogueProcessor.process()` が戻ったあとに呼び出し元が文を受け取ります。後続ブロックが実行される時点では応答本文がまだ空なので、`LLMDialogue` を最後のブロックに置きます。DialBB は応答本文を `system_utterance` から、文を順に取り出すためのストリームを `aux_data` から取得するため、`output` は次のように設定します。
+
+```yaml
+blocks:
+  - name: llm_dialogue
+        ：
+    output:
+      system_utterance: system_utterance
+      aux_data: aux_data
+        ：
+    streaming: true
+```
+
+左側はブロックの出力名、右側はその値を書き込む共有データのキーです。上記の条件は `streaming: true` の場合に初期化時にチェックされます。
+
 ### バージイン
 
 - システム発話中に STT の中間認識または確定認識が入ると、Core engine は TTS 停止を要求します。
@@ -56,6 +79,10 @@ Google Cloud Speech-to-Text と Google Cloud Text-to-Speech を利用するた�
 - `audio_logging` が有効な場合、ユーザ音声とシステム音声を `audio_logs/<session_id>/` に保存します。
 - ユーザ音声は確定認識時に 1 発話分をまとめて WAV 保存します。
 - システム音声は送信セグメントごとに保存し、`manifest.jsonl` にメタデータを追記します。
+- 音声ログ再生ツールで対話を流れで確認できます
+```sh
+python ./dialbb/multimodal/examples/replay_audio_logs.py audio_logs/<session_id>/manifest.jsonl
+```
 
 ## 起動方法
 
@@ -200,7 +227,7 @@ PWA クライアントはキャンセルによる再生停止時に割合を保�
 | クライアント | 用途 | 主な利用環境 |
 | --- | --- | --- |
 | `examples/client_example.html` | [開発者用]ブラウザから API、WebSocket、マイク入力を手動確認するための Web クライアント | 開発 PC のブラウザ |
-| `examples/client_example.py` | [開発者用]音声入出力を含む Python 側の接続・処理をデバッグするためのクライアント | PyAudio を利用できる開発 PC |
+| `examples/client_example.py` | [開発者用]音声入出力を含む Python 側の接続・処理をデバッグするためのクライアント | Windows・Linux の開発 PC |
 | `mm_frontend` | [ユーザ用]スマホ・タブレットで実際に使う PWA クライアント | Android、iPhone、iPad、タブレット |
 
 いずれも、先にマルチモーダルサーバを起動しておきます。
@@ -225,7 +252,29 @@ dialbb-mm-server <config_file> --host 0.0.0.0 --port 5000
 
 ### Python クライアント: `examples/client_example.py`
 
-端末のマイク・スピーカーを使用した Python クライアントの動作確認に使用します。`pyaudio` と `websockets` が利用可能な Python 環境で実行してください。
+端末の既定のマイクとスピーカーを使うデバッグ用クライアントです。`sounddevice` と `websockets` はプロジェクトの依存関係に含まれます。
+
+Windows では `sounddevice` の wheel に PortAudio が同梱されています。Linux では PortAudio の共有ライブラリが必要です。Debian / Ubuntu で未導入の場合は `sudo apt install libportaudio2` でインストールしてください。[sounddevice のインストールガイド](https://python-sounddevice.readthedocs.io/en/0.5.5/installation.html)
+
+音声デバイスの一覧は、サーバを起動する前でも確認できます。既定デバイスが使えない場合は、一覧に出た入力・出力デバイスの番号を指定します。
+
+```sh
+uv run --python 3.12 -m dialbb.multimodal.examples.client_example --list-devices
+uv run --python 3.12 -m dialbb.multimodal.examples.client_example --input-device 1 --output-device 2
+```
+
+WSL2 で `/mnt/wslg/PulseServer` があるのに一覧が空の場合は、WSLg の PulseAudio に ALSA を接続します。Ubuntu では `sudo apt install libasound2-plugins` を実行し、`~/.asoundrc` に次の設定を追加してください。既存の既定 PCM / コントロール設定がある場合は重複しないように編集します。[WSLg の音声入出力](https://github.com/microsoft/wslg#what-is-wslg) · [ALSA PulseAudio プラグイン](https://github.com/alsa-project/alsa-plugins/blob/master/doc/README-pulse)
+
+```text
+pcm.!default {
+    type pulse
+}
+ctl.!default {
+    type pulse
+}
+```
+
+設定後に `--list-devices` を再実行してください。
 
 ```sh
 python dialbb/multimodal/examples/client_example.py

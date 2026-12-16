@@ -55,6 +55,17 @@ def test():
     return render_template('test.html')
 
 
+def _json_response(response):
+    stream = (response.get("aux_data") or {}).get("system_utterance_stream")
+    if stream is not None:
+        try:
+            for _ in stream:
+                pass
+        finally:
+            stream.close()
+    return jsonify(response)
+
+
 @app.route("/init", methods=['POST'])  # start dialogue
 def init():
     """
@@ -68,7 +79,7 @@ def init():
     except ValidationError as e:
         logger.warning("request is not valid.")
         return jsonify({"message": "bad initial request format."}), 400
-    result = jsonify(dialogue_processor.process(request_json, initial=True))
+    result = _json_response(dialogue_processor.process(request_json, initial=True))
     logger.info("response: " + str(result))
     return result
 
@@ -84,7 +95,7 @@ def dialogue():
     except ValidationError as e:
         logger.warning("request is not valid.")
         return jsonify({"message": "bad request format."}), 400
-    result = jsonify(dialogue_processor.process(request.json))
+    result = _json_response(dialogue_processor.process(request.json))
     logger.info("response: " + str(result))
     return result
 

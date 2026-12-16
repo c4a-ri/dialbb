@@ -28,3 +28,23 @@ def get_spoken_string(
                .quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     end = (words[kept - 1].end() if kept else 0) if words is not None else kept
     return text[:end]
+
+
+def get_stream_spoken_string(segments: list[str], language_code: str, completed_units: object) -> str | None:
+    """Use only sent WAV segments; estimate solely inside the active segment.
+
+    The legacy proportional estimator above remains unchanged for non-streaming
+    utterances and is reused for the fractional part of one segment.
+    """
+    if (isinstance(completed_units, bool)
+            or not isinstance(completed_units, (int, float))
+            or not math.isfinite(completed_units)
+            or not 0 <= completed_units <= len(segments)):
+        return None
+    whole = math.floor(completed_units)
+    prefix = "".join(segments[:whole])
+    fraction = completed_units - whole
+    if fraction:
+        partial = get_spoken_string(segments[whole], language_code, fraction, 1)
+        prefix += partial
+    return prefix
