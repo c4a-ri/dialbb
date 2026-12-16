@@ -137,7 +137,7 @@ CLI や GUI も終了します。次の会話を始めるにはハブとスポ�
 | 他者の発話 | `speaker` | 発話本文 |
 | 参加 | 参加者名 | `"(joined the conversaion)"` |
 | 退出 | 退出者名 | `"(left the conversaion)"` |
-| 沈黙タイマー | `""` | `"(silence)"` |
+| 沈黙タイマー | `""` | `""` |
 
 `conversaion` という綴りは現行プロトコルの一部です。
 特殊発話は [events.py](events.py) の `JOINED`、`LEFT`、`SILENCE` を使用します。

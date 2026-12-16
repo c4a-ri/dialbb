@@ -99,7 +99,7 @@ python -m dialbb.lib.multi_party.dialbb_spoke sample_apps/multi_party_ja/config3
 - `turn_taking_strategy: after_all_other_speak` は現在参加している他の全員の発話を待ちます。
   `wait_n_turns` は `turns_to_wait` 回の発話を待ちます。参加・退出の通知は発話回数に含めません。
 - 設定ファイルのトップレベルの `silence_timeout`（秒）を各 `dialbb_spoke` が使います。
-  指定時間、誰の発話も受信しなければ、`user_id: ""`、`user_utterance: "(silence)"`
+  指定時間、誰の発話も受信しなければ、`user_id: ""`、`user_utterance: ""`
   を DialBB に送ります。`aux_data.participants` はその時点の参加者一覧です。
   自分の発話の配信を受信した場合もタイマーをリセットし、参加・退出ではリセットしません。
   未指定または `0` で無効になります。

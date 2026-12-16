@@ -62,21 +62,22 @@ class LLMDialogue(AbstractBlock):
         if not isinstance(multi_party, (bool, dict)):
             abort_during_building("multi_party must be a mapping or a boolean")
         self._multi_party = isinstance(multi_party, dict) or multi_party is True
-        # Boolean configurations remain supported for existing applications.
-        multi_party_config = multi_party if isinstance(multi_party, dict) else self.block_config
-        self._turn_taking_strategy = multi_party_config.get("turn_taking_strategy")
-        self._turns_to_wait = multi_party_config.get("turns_to_wait", 1)
-        self._silence = multi_party_config.get("silence")
-        required = multi_party_config.get("required_participants", [])
-        if not isinstance(required, list) or not all(isinstance(name, str) and name for name in required):
-            abort_during_building("multi_party.required_participants must be a list of user IDs")
-        self._required_participants = set(required)
-        self._started_sessions = set()
-        if self._multi_party and self._turn_taking_strategy is not None:
-            if self._turn_taking_strategy not in ("after_all_other_speak", "wait_n_turns"):
-                abort_during_building("unknown turn_taking_strategy: " + str(self._turn_taking_strategy))
-            if not isinstance(self._turns_to_wait, int) or self._turns_to_wait < 1:
-                abort_during_building("turns_to_wait must be a positive integer")
+        if self._multi_party:
+            # Boolean configurations read options from the block configuration.
+            multi_party_config = multi_party if isinstance(multi_party, dict) else self.block_config
+            self._turn_taking_strategy = multi_party_config.get("turn_taking_strategy")
+            self._turns_to_wait = multi_party_config.get("turns_to_wait", 1)
+            self._silence = multi_party_config.get("silence")
+            required = multi_party_config.get("required_participants", [])
+            if not isinstance(required, list) or not all(isinstance(name, str) and name for name in required):
+                abort_during_building("multi_party.required_participants must be a list of user IDs")
+            self._required_participants = set(required)
+            self._started_sessions = set()
+            if self._turn_taking_strategy is not None:
+                if self._turn_taking_strategy not in ("after_all_other_speak", "wait_n_turns"):
+                    abort_during_building("unknown turn_taking_strategy: " + str(self._turn_taking_strategy))
+                if not isinstance(self._turns_to_wait, int) or self._turns_to_wait < 1:
+                    abort_during_building("turns_to_wait must be a positive integer")
         prompt_template_file: str = self.block_config.get("prompt_template", "")
         if not prompt_template_file:
             abort_during_building("prompt template file is not specified")
@@ -127,8 +128,8 @@ class LLMDialogue(AbstractBlock):
             final = False
         else:
             system_utterance, aux_data, final = self.generate_system_utterance(dialogue_history, aux_data, session_id)
-        silence = self._silence
-        if silence and system_utterance and system_utterance.strip().strip('「」') == silence:
+        if (self._multi_party and self._silence and system_utterance
+                and system_utterance.strip().strip('「」') == self._silence):
             system_utterance = ""
         return {"system_utterance": system_utterance,
                 "aux_data": aux_data,
@@ -220,7 +221,7 @@ class LLMDialogue(AbstractBlock):
         else:
             prompt += f"\n#{DIALOGUE_UP_TO_NOW[language]}\n\n{dialogue_history_string}"
 
-        if self._is_silence(dialogue_history[-1]):
+        if self._multi_party and self._is_silence(dialogue_history[-1]):
             prompt += ("\nしばらく誰も話していません。あなたが会話を再開する番です。"
                        "直前の話に反応するか、新しい話題や質問を短く発話してください。"
                        "今回は黙るのではなく、発話の本文だけを返してください。"
