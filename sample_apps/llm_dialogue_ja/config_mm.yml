@@ -30,4 +30,4 @@ multimodal:  # multimodal server config
   #system_barge_in_ratio: 1.0
   tts_voice_name: ja-JP-Neural2-B
   tts_speaking_rate: 1.2
-  response_delay: 5.0
+  response_delay: 0.0
