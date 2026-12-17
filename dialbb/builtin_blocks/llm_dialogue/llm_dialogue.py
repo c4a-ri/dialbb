@@ -65,6 +65,7 @@ class LLMDialogue(AbstractBlock):
         if not isinstance(multi_party, (bool, dict)):
             abort_during_building("multi_party must be a mapping or a boolean")
         self._multi_party = isinstance(multi_party, dict) or multi_party is True
+        self._silence = None
         if self._multi_party:
             # Boolean configurations read options from the block configuration.
             multi_party_config = multi_party if isinstance(multi_party, dict) else self.block_config

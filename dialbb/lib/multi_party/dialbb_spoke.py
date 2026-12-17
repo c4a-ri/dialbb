@@ -111,20 +111,17 @@ class DialBBSpoke:
         self._send_response(response)
 
     def _send_response(self, response, *, expected_turn=None):
-        if self._conversation_ended.is_set() or not self.sio.connected:
-            return False
-    def _send_response(self, response):
         stream = (response.get("aux_data") or {}).get("system_utterance_stream")
         if stream is not None:
             try:
-                if not self._conversation_ended.is_set():
+                if not self._conversation_ended.is_set() and self.sio.connected:
                     for _ in stream:
-                        if self._conversation_ended.is_set():
+                        if self._conversation_ended.is_set() or not self.sio.connected:
                             break
             finally:
                 stream.close()
-        if self._conversation_ended.is_set():
-            return
+        if self._conversation_ended.is_set() or not self.sio.connected:
+            return False
         utterance = response.get("system_utterance")
         if utterance:
             data = {"speaker": self.my_name, "utterance": utterance}

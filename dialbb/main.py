@@ -201,8 +201,7 @@ class DialogueProcessor:
             session_id = "dialbb_session" + str(next(self._session_count))
         return session_id
 
-    def process(self, request: Dict[str, Any], initial: bool = False, *, cancel_event=None) -> Dict[str, Any]:
-    def process(self, request: Dict[str, Any], initial: bool = False, *,
+    def process(self, request: Dict[str, Any], initial: bool = False, *, cancel_event=None,
                 accept_response: Callable[[Dict[str, Any]], bool] | None = None) -> Dict[str, Any] | None:
         """
         main process of DialBB application
@@ -212,12 +211,11 @@ class DialogueProcessor:
         :param initial: whether this is the first turn
                         最初のターンかどうか
         :param cancel_event: optional threading.Event for stopping streaming generation
-        :return: a dictionary. With streaming enabled, aux_data contains a
-                 synchronous system_utterance_stream generator. Consume or close
-                 it before the next turn; its finalizer commits history and session_data.
-        :param accept_response: optional callback to accept the response before saving the turn
+        :param accept_response: optional callback to accept the response before saving the turn.
+                                When provided, a streamed response is collected first.
         :return: response including system utterance, or None if the callback rejects the turn
-                 レスポンス　（システム発話を含む）
+                 With streaming enabled, consume or close the system_utterance_stream
+                 in aux_data before the next turn. Its finalizer commits history and session_data.
         """
 
         blackboard = copy.deepcopy({key: value for key, value in request.items() if key != KEY_SESSION_DATA})
@@ -226,11 +224,9 @@ class DialogueProcessor:
         with self._session_locks[hash(session_id) % len(self._session_locks)]:
             if session_id in self._active_streams:
                 raise RuntimeError("Consume or close the previous response stream before the next turn")
-            return self._process_turn(blackboard, session_id, initial, cancel_event)
-            return self._process_turn(blackboard, session_id, initial, accept_response)
+            return self._process_turn(blackboard, session_id, initial, cancel_event, accept_response)
 
-    def _process_turn(self, blackboard: Dict[str, Any], session_id: str, initial: bool, cancel_event=None) -> Dict[str, Any]:
-    def _process_turn(self, blackboard: Dict[str, Any], session_id: str, initial: bool,
+    def _process_turn(self, blackboard: Dict[str, Any], session_id: str, initial: bool, cancel_event,
                       accept_response: Callable[[Dict[str, Any]], bool] | None) -> Dict[str, Any] | None:
         if initial:  # first turn
             self._log_info(f"new session started.", session_id=session_id)
@@ -285,11 +281,6 @@ class DialogueProcessor:
             self._log_debug(f"blackboard: " + str(blackboard), session_id=session_id)
 
         system_utterance_time = time.time()
-        history.append({"speaker": "system",
-                        "aux_data": blackboard.get('aux_data', {}),
-                        "utterance": blackboard.get('system_utterance', ""),
-                        "start_time": system_utterance_time,
-                        "end_time": system_utterance_time})
         # create response from the blackboard
         response = {"system_utterance": blackboard.get('system_utterance', ""),
                     "session_id": blackboard['session_id'],
@@ -298,24 +289,35 @@ class DialogueProcessor:
                     "aux_data": blackboard.get("aux_data", {})}
 
         stream = (response.get("aux_data") or {}).get("system_utterance_stream")
+        if accept_response is not None:
+            if stream is not None:
+                try:
+                    response["system_utterance"] = "".join(stream).strip()
+                finally:
+                    stream.close()
+                response["aux_data"].pop("system_utterance_stream")
+                stream = None
+            if not accept_response(response):
+                return None
+
         if stream is None:
             history.append({"speaker": "system", "aux_data": response["aux_data"],
-                            "utterance": response["system_utterance"]})
+                            "utterance": response["system_utterance"],
+                            "start_time": system_utterance_time,
+                            "end_time": time.time()})
             self._save_session(session_id, history, blackboard[KEY_SESSION_DATA])
         else:
             ticket = object()
             self._active_streams[session_id] = ticket
             wrapped = self._record_stream(stream, response, history, blackboard[KEY_SESSION_DATA],
-                                          session_id, ticket, cancel_event)
+                                          session_id, ticket, cancel_event, system_utterance_time)
             # Prime only the finalizer. LLM/network work still starts on iteration.
             next(wrapped)
             response["aux_data"]["system_utterance_stream"] = wrapped
-        if accept_response is not None and not accept_response(response):
-            return None
-        self._save_session(session_id, history, blackboard[KEY_SESSION_DATA])
         return response
 
-    def _record_stream(self, stream, response, history, session_data, session_id, ticket, cancel_event):
+    def _record_stream(self, stream, response, history, session_data, session_id, ticket, cancel_event,
+                       system_utterance_time):
         parts = []
         try:
             yield None  # consumed internally by process()
@@ -340,7 +342,9 @@ class DialogueProcessor:
                             response["aux_data"].pop("system_utterance_stream", None)
                             response["system_utterance"] = "".join(parts).strip()
                             history.append({"speaker": "system", "aux_data": copy.deepcopy(aux_data),
-                                            "utterance": response["system_utterance"]})
+                                            "utterance": response["system_utterance"],
+                                            "start_time": system_utterance_time,
+                                            "end_time": time.time()})
                             self._save_session(session_id, history, session_data)
                         finally:
                             del self._active_streams[session_id]
