@@ -6,6 +6,8 @@
 
 - Added multi-party dialogue support and sample apps in Japanese and English
 
+- Added Unix timestamps (`start_time` and `end_time`) to user and system utterances in `dialogue_history`
+
 - Enabled DialBB applications to act as user simulators
 
 - Updated LLM simulator prompts and renamed the simulation tester's Python API to `do_test`

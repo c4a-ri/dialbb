@@ -95,7 +95,7 @@ require their own API keys and LangChain integration packages.
 - Joining and leaving do not count toward the turn-taking utterance count.
 - `silence_timeout` belongs at the top level, alongside `blocks`. An omitted value
   or `0` disables it. After the timeout without received speech, the spoke sends
-  `user_id: ""` and `user_utterance: "(silence)"` to its own DialBB session.
+  `user_id: ""` and `user_utterance: ""` to its own DialBB session.
   This asks the LLM to resume the conversation without the usual turn-taking wait.
   Waiting for required participants still takes priority.
 - Receiving any utterance, including the spoke's own broadcast, resets its timer.

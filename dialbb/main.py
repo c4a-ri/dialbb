@@ -28,7 +28,7 @@ from itertools import count
 from threading import Lock
 import time
 from pathlib import Path
-from typing import Dict, Any, List
+from typing import Callable, Dict, Any, List
 import importlib
 import yaml
 import sys
@@ -202,6 +202,8 @@ class DialogueProcessor:
         return session_id
 
     def process(self, request: Dict[str, Any], initial: bool = False, *, cancel_event=None) -> Dict[str, Any]:
+    def process(self, request: Dict[str, Any], initial: bool = False, *,
+                accept_response: Callable[[Dict[str, Any]], bool] | None = None) -> Dict[str, Any] | None:
         """
         main process of DialBB application
         DialBBのメインプロセス．詳細はドキュメント参照
@@ -213,6 +215,9 @@ class DialogueProcessor:
         :return: a dictionary. With streaming enabled, aux_data contains a
                  synchronous system_utterance_stream generator. Consume or close
                  it before the next turn; its finalizer commits history and session_data.
+        :param accept_response: optional callback to accept the response before saving the turn
+        :return: response including system utterance, or None if the callback rejects the turn
+                 レスポンス　（システム発話を含む）
         """
 
         blackboard = copy.deepcopy({key: value for key, value in request.items() if key != KEY_SESSION_DATA})
@@ -222,8 +227,11 @@ class DialogueProcessor:
             if session_id in self._active_streams:
                 raise RuntimeError("Consume or close the previous response stream before the next turn")
             return self._process_turn(blackboard, session_id, initial, cancel_event)
+            return self._process_turn(blackboard, session_id, initial, accept_response)
 
     def _process_turn(self, blackboard: Dict[str, Any], session_id: str, initial: bool, cancel_event=None) -> Dict[str, Any]:
+    def _process_turn(self, blackboard: Dict[str, Any], session_id: str, initial: bool,
+                      accept_response: Callable[[Dict[str, Any]], bool] | None) -> Dict[str, Any] | None:
         if initial:  # first turn
             self._log_info(f"new session started.", session_id=session_id)
             blackboard[KEY_SESSION_ID] = session_id
@@ -233,7 +241,8 @@ class DialogueProcessor:
         else:
             self._log_info(f"existing session continues.", session_id=session_id)
             session_info = self._load_session(session_id)
-            history = session_info[KEY_HISTORY].copy()
+            history = (copy.deepcopy(session_info[KEY_HISTORY]) if accept_response is not None
+                       else session_info[KEY_HISTORY].copy())
             blackboard[KEY_SESSION_DATA] = copy.deepcopy(session_info.get(KEY_SESSION_DATA, {}))
             aux_data = blackboard.get('aux_data')
             if isinstance(aux_data, dict) and isinstance(aux_data.get('spoken_string'), str):
@@ -244,10 +253,13 @@ class DialogueProcessor:
                         break
         self._log_debug(f"blackboard: " + str(blackboard), session_id=session_id)
 
+        user_utterance_time = time.time()
         history.append({"speaker": "user",
                         "user_id": blackboard.get('user_id', ""),
                         "aux_data": blackboard.get('aux_data', {}),
-                        "utterance": blackboard['user_utterance']})
+                        "utterance": blackboard['user_utterance'],
+                        "start_time": user_utterance_time,
+                        "end_time": user_utterance_time})
         blackboard['dialogue_history'] = history
 
         # each block process blackboard
@@ -272,6 +284,12 @@ class DialogueProcessor:
                 blackboard[key_in_blackboard] = value
             self._log_debug(f"blackboard: " + str(blackboard), session_id=session_id)
 
+        system_utterance_time = time.time()
+        history.append({"speaker": "system",
+                        "aux_data": blackboard.get('aux_data', {}),
+                        "utterance": blackboard.get('system_utterance', ""),
+                        "start_time": system_utterance_time,
+                        "end_time": system_utterance_time})
         # create response from the blackboard
         response = {"system_utterance": blackboard.get('system_utterance', ""),
                     "session_id": blackboard['session_id'],
@@ -292,6 +310,9 @@ class DialogueProcessor:
             # Prime only the finalizer. LLM/network work still starts on iteration.
             next(wrapped)
             response["aux_data"]["system_utterance_stream"] = wrapped
+        if accept_response is not None and not accept_response(response):
+            return None
+        self._save_session(session_id, history, blackboard[KEY_SESSION_DATA])
         return response
 
     def _record_stream(self, stream, response, history, session_data, session_id, ticket, cancel_event):

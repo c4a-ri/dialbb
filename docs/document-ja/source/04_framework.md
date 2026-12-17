@@ -243,28 +243,36 @@ output:
 
 `blackboard`の`dialogue_history`要素には，メインプロセス内部の処理により，以下の形式の対話履歴が保持されます．
 
-```JSON
+```text
 [
   {
-     "speaker": "user",
-     "user_id": <入力のuser_id. user_idが入力にない場合は””>
-     "aux_data": <入力のaux_data. aux_dataが入力にない場合は{}>,
-     "utterance": ""
+    "speaker": "user",
+    "user_id": <入力のuser_id. user_idが入力にない場合は"">,
+    "aux_data": <入力のaux_data. aux_dataが入力にない場合は{}>,
+    "utterance": "",
+    "start_time": 1780000000.125,
+    "end_time": 1780000000.125
   },
   {
     "speaker": "system",
     "aux_data": <出力のaux_data. aux_dataが出力にない場合は{}>,
-    "utterance": <システム発話文字列>
+    "utterance": <システム発話文字列>,
+    "start_time": 1780000000.875,
+    "end_time": 1780000000.875
   },
   {
-     "speaker": "user",
-     "user_id": <入力のuser_id. user_idが入力にない場合は””>
-     "aux_data": <入力のaux_data. aux_dataが入力にない場合は{}>,
-     "utterance": <ユーザ発話文字列>
-  }
+    "speaker": "user",
+    "user_id": <入力のuser_id. user_idが入力にない場合は"">,
+    "aux_data": <入力のaux_data. aux_dataが入力にない場合は{}>,
+    "utterance": <ユーザ発話文字列>,
+    "start_time": 1780000003.5,
+    "end_time": 1780000003.5
+  },
   ...
 ]
 ```
+
+`start_time` と `end_time` は，それぞれ発話の開始時刻と終了時刻を表す Unix 時刻（小数秒を含む秒単位）です．テキスト発話では，履歴に追加する時点の時刻を両方に同じ値で記録します．ユーザ発話はブロック実行前に，システム発話はブロック実行後に履歴へ追加されます．
 
 ### 発話済み文字列によるシステム発話履歴の更新
 

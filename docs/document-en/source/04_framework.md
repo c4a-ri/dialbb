@@ -248,22 +248,30 @@ The `dialogue_history` element of `blackboard` stores dialogue history in the fo
     "speaker": "user",
     "user_id": <input user_id, or "" if none is included>,
     "aux_data": <input aux_data, or {} if none is included>,
-    "utterance": ""
+    "utterance": "",
+    "start_time": 1780000000.125,
+    "end_time": 1780000000.125
   },
   {
     "speaker": "system",
     "aux_data": <output aux_data, or {} if none is included>,
-    "utterance": <system utterance string>
+    "utterance": <system utterance string>,
+    "start_time": 1780000000.875,
+    "end_time": 1780000000.875
   },
   {
     "speaker": "user",
     "user_id": <input user_id, or "" if none is included>,
     "aux_data": <input aux_data, or {} if none is included>,
-    "utterance": <user utterance string>
+    "utterance": <user utterance string>,
+    "start_time": 1780000003.5,
+    "end_time": 1780000003.5
   },
   ...
 ]
 ```
+
+`start_time` and `end_time` are the start and end times of the utterance in Unix time (seconds since the Unix epoch, including fractional seconds). For text utterances, both fields record the same time, when the processor adds the utterance to the history. The processor adds the user entry before running the blocks and the system entry after they finish.
 
 ### Updating System Utterance History with the Spoken String
 

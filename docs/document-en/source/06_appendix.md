@@ -120,13 +120,13 @@ The DialBB spoke takes `config_file` and `my_name` as positional arguments. It c
 | Another participant speaks | Speaker name | The utterance text |
 | A participant joins | Joining participant's name | `(joined the conversaion)` |
 | A participant leaves | Departing participant's name | `(left the conversaion)` |
-| The spoke's silence timer expires | Empty string | `(silence)` |
+| The spoke's silence timer expires | Empty string | Empty string |
 
 The spelling `conversaion` is part of the protocol. The spoke passes its own join notification to DialBB and skips its own utterance broadcasts when processing dialogue. It sends any nonempty `system_utterance` to the hub using `my_name` as the speaker. A processing error disconnects the spoke.
 
 #### Silence timer
 
-Set `silence_timeout` in seconds at the top level of the application configuration, alongside `blocks`. Use a finite, nonnegative number. Omit it or set it to `0` to disable the timer. Once the spoke has joined, the timer resets on every received utterance, including its own, and continues running through joins and departures. On expiry, it sends a local `(silence)` request with the latest participant list. Queued events take priority, and the next timeout starts after the silence request finishes. Each spoke runs its own timer, so multiple spokes may speak at the same time.
+Set `silence_timeout` in seconds at the top level of the application configuration, alongside `blocks`. Use a finite, nonnegative number. Omit it or set it to `0` to disable the timer. Once the spoke has joined, the timer resets on every received utterance, including its own, and continues running through joins and departures. On expiry, it sends a local request with an empty utterance with the latest participant list. Queued events take priority, and the next timeout starts after the silence request finishes. Each spoke runs its own timer, so multiple spokes may speak at the same time.
 
 (llm_dialogue_multi_party)=
 
