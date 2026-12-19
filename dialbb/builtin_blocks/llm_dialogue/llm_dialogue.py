@@ -205,9 +205,16 @@ class LLMDialogue(AbstractBlock):
         language = self.config.get("language", 'en')
         prompt = self._prompt_template
         prompt = prompt.replace(CURRENT_TIME_TAG, self.get_current_time_string(language))
+        reserved = ()
+        if self._multi_party:
+            reserved = ("system_name", "silence")
+            prompt = prompt.replace("{system_name}", str(self.system_name))
+            if self._silence:
+                prompt = prompt.replace("{silence}", str(self._silence))
         if aux_data:
             for aux_data_key, aux_data_value in aux_data.items():
-                prompt = prompt.replace("{" + aux_data_key + "}", str(aux_data_value))
+                if aux_data_key not in reserved:
+                    prompt = prompt.replace("{" + aux_data_key + "}", str(aux_data_value))
         prompt = REMAINING_TAGS_PATTERN.sub("", prompt)
         prompt = prompt.replace('[[[', "")
         prompt = prompt.replace(']]]', "")
@@ -223,7 +230,7 @@ class LLMDialogue(AbstractBlock):
             else:
                 dialogue_history_string += f"{self.system_name}: {turn['utterance']}\n"
         if prompt.find(DIALOGUE_HISTORY_TAG) >= 0:
-            prompt: str = self._prompt_template.replace(DIALOGUE_HISTORY_TAG, dialogue_history_string)
+            prompt = prompt.replace(DIALOGUE_HISTORY_TAG, dialogue_history_string)
         elif prompt.find(DIALOGUE_HISTORY_OLD_TAG) >= 0:
             prompt: str = prompt.replace(DIALOGUE_HISTORY_OLD_TAG, dialogue_history_string)
         else:

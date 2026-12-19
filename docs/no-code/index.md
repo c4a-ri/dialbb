@@ -201,6 +201,19 @@ The editable items are described below.
 
 ---
 
+### Standalone Multi-Party GUI
+
+The multi-party GUI is separate from DialBB-NC. Run `dialbb-mp-nc` from a command prompt or terminal. To use English, run `dialbb-mp-nc en`. Choose a language, then select **Add Bot** or **Add User**.
+
+- A bot is created from the sample `LLMDialogue` configuration. You can edit its participant name, model, initial utterance, silence timeout, turn-taking strategy, required participants, and prompt.
+- A human user is recorded by name only; no DialBB configuration file is created for that participant.
+- The template language cannot be changed while participants are registered. Renaming or removing a participant also updates bot required-participant lists.
+- Settings are stored in the `.dialbb_nc/multi_party` folder in the user's home directory, separate from the standard no-code application files.
+
+Select **Start dialogue** to launch the enabled participants. Use the participant list to enable or disable individual participants. A bot can wait for everyone to join before giving its first utterance in its participant settings. The [multi-party GUI manual (Japanese)](../../dialbb/no_code/MULTI_PARTY_GUI.md) covers setup and testing.
+
+---
+
 ### Edit the Scenario File
 
 Click the Scenario Edit button to open the scenario editor.

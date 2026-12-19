@@ -339,6 +339,259 @@ edt_list_title:
   ja: "アプリケーション編集"
   en: "Edit Application"
 
+# マルチパーティ設定
+mp_title:
+  ja: "マルチパーティ設定"
+  en: "Multi-party Setup"
+
+mp_participants:
+  ja: "参加者"
+  en: "Participants"
+
+mp_language:
+  ja: "テンプレート言語:"
+  en: "Template language:"
+
+mp_type:
+  ja: "種別"
+  en: "Type"
+
+mp_name:
+  ja: "参加者名:"
+  en: "Participant name:"
+
+mp_config:
+  ja: "設定ファイル"
+  en: "Configuration"
+
+mp_status:
+  ja: "状態"
+  en: "Status"
+
+mp_status_tooltip:
+  ja: "ダブルクリックで有効／無効を切り替え"
+  en: "Double-click to toggle Enabled/Disabled"
+
+mp_enabled:
+  ja: "有効"
+  en: "Enabled"
+
+mp_disabled:
+  ja: "無効"
+  en: "Disabled"
+
+mp_toggle_enabled:
+  ja: "有効／無効を切り替え"
+  en: "Toggle Enabled"
+
+mp_bot:
+  ja: "ボット"
+  en: "Bot"
+
+mp_user:
+  ja: "ユーザ"
+  en: "User"
+
+mp_add_bot:
+  ja: "ボットの追加"
+  en: "Add Bot"
+
+mp_add_user:
+  ja: "ユーザの追加"
+  en: "Add User"
+
+mp_edit:
+  ja: "編集"
+  en: "Edit"
+
+mp_remove:
+  ja: "削除"
+  en: "Remove"
+
+mp_select_prompt:
+  ja: "編集または削除する参加者を選択してください。"
+  en: "Select a participant to edit or remove."
+
+mp_remove_confirm:
+  ja: "参加者「{name}」を削除しますか？"
+  en: "Remove participant '{name}'?"
+
+mp_language_locked:
+  ja: "参加者を追加した後は言語を変更できません。"
+  en: "The language cannot be changed after adding participants."
+
+mp_bot_editor_title:
+  ja: "ボット設定"
+  en: "Bot Settings"
+
+mp_user_editor_title:
+  ja: "ユーザ設定"
+  en: "User Settings"
+
+mp_model:
+  ja: "モデル:"
+  en: "Model:"
+
+mp_first_utterance:
+  ja: "最初の発話:"
+  en: "First utterance:"
+
+mp_silence_timeout:
+  ja: "沈黙タイムアウト（秒、0で無効）"
+  en: "Silence timeout (seconds, 0 disables)"
+
+mp_silence:
+  ja: "黙る場合の応答:"
+  en: "Silence response:"
+
+mp_turn_taking:
+  ja: "発話順:"
+  en: "Turn-taking strategy:"
+
+mp_strategy_none:
+  ja: "指定なし (入力ごとに応答)"
+  en: "None (respond to each input)"
+
+mp_strategy_after_all:
+  ja: "他の参加者全員の発話を待つ"
+  en: "Wait for all other participants"
+
+mp_strategy_wait_n:
+  ja: "指定回数の発話を待つ"
+  en: "Wait for a number of turns"
+
+mp_turns_to_wait:
+  ja: "待つ発話数:"
+  en: "Turns to wait:"
+
+mp_required_participants:
+  ja: "初期発話までに待つ参加者"
+  en: "Wait for these participants before the first utterance"
+
+mp_required_self:
+  ja: "自分（このボット）"
+  en: "This bot"
+
+mp_required_unknown:
+  ja: "{name}（未登録）"
+  en: "{name} (unregistered)"
+
+mp_missing_required:
+  ja: "「{bot}」の初期発話に必要な参加者が未登録です。\n{names}\n参加者を追加するか、ボット設定で選択を解除してください。"
+  en: "'{bot}' is waiting for unregistered participants.\n{names}\nAdd them or clear their selection in the bot settings."
+
+mp_start_warnings:
+  ja: "会話開始時の注意"
+  en: "Conversation startup warnings"
+
+mp_no_starting_bot:
+  ja: "最初に発話できるボットがいません。いずれかのボットの初期発話、発話順、沈黙タイムアウト、必須参加者を確認してください。"
+  en: "No bot can start the conversation. Check the first utterance, turn-taking, silence timeout, and required participants."
+
+mp_test_limit:
+  ja: "合計発話数の上限（空欄で無制限）"
+  en: "Utterance limit (blank for unlimited)"
+
+mp_test_invalid_limit:
+  ja: "合計発話数の上限には1以上の整数を入力してください。空欄で無制限になります。"
+  en: "Enter a positive integer for the utterance limit, or leave it blank for unlimited."
+
+mp_test_stop:
+  ja: "停止"
+  en: "Stop"
+
+mp_test_log:
+  ja: "対話ログ"
+  en: "Dialogue Log"
+
+mp_test_hub:
+  ja: "ハブ（会話ログ）"
+  en: "Hub (conversation log)"
+
+mp_test_starting:
+  ja: "ハブを起動しています。"
+  en: "Starting the hub."
+
+mp_test_waiting:
+  ja: "参加待ち：{names}"
+  en: "Waiting for {names} to join."
+
+mp_test_running:
+  ja: "登録済みの参加者が全員そろいました。"
+  en: "All registered participants have joined."
+
+mp_test_finishing:
+  ja: "発話数の上限に達しました。会話を終了しています。"
+  en: "The utterance limit was reached. Ending the conversation."
+
+mp_test_finished:
+  ja: "テストが終了しました。"
+  en: "The test has finished."
+
+mp_test_stopping:
+  ja: "テストを停止しています。"
+  en: "Stopping the test."
+
+mp_test_stopped:
+  ja: "テストを停止しました。"
+  en: "The test was stopped."
+
+mp_test_participant_left:
+  ja: "「{error}」が退出したため、テストを終了しました。"
+  en: "The test ended because '{error}' left."
+
+mp_test_failed:
+  ja: "テストを続けられませんでした。対話ログを確認してください。\n{error}"
+  en: "The test could not continue. See the dialogue log.\n{error}"
+
+mp_test_name_mismatch:
+  ja: "「{name}」の設定ファイルにある system_name が参加者名と一致しません。"
+  en: "The system_name in the configuration for '{name}' differs from the participant name."
+
+mp_prompt:
+  ja: "プロンプト:"
+  en: "Prompt:"
+
+mp_load_default_prompt:
+  ja: "既定プロンプトを読み込む"
+  en: "Load default prompt"
+
+mp_prompt_variables:
+  ja: "{system_name} はボット名、{participants} は現在の参加者、{silence} は黙る場合の応答に置き換わります。"
+  en: "Prompt variables are {system_name} (bot name), {participants} (current participants), and {silence} (silence response)."
+
+mp_name_required:
+  ja: "参加者名を入力してください。"
+  en: "Enter a participant name."
+
+mp_name_duplicate:
+  ja: "参加者名が重複しています。"
+  en: "Participant names must be unique."
+
+mp_required_fields:
+  ja: "モデルとプロンプトは必須です。"
+  en: "Model and prompt are required."
+
+mp_invalid_numbers:
+  ja: "沈黙タイムアウトは0以上の数、待つ発話数は1以上の整数を指定してください。"
+  en: "Timeout must be nonnegative and turns to wait must be a positive integer."
+
+mp_invalid_template:
+  ja: "multi-party用テンプレートの形式が正しくありません。"
+  en: "The multi-party template is invalid."
+
+mp_load_error:
+  ja: "multi-party設定を読み込めませんでした。\n{error}"
+  en: "Could not load the multi-party setup.\n{error}"
+
+mp_save_error:
+  ja: "multi-party設定を保存できませんでした。\n{error}"
+  en: "Could not save the multi-party setup.\n{error}"
+
+mp_cleanup_error:
+  ja: "参加者の登録は削除されましたが、関連ファイルを削除できませんでした。\n{error}"
+  en: "The participant was removed, but related files could not be deleted.\n{error}"
+
 # Config編集ダイアログ
 conf_edt_title:
   ja: "設定"

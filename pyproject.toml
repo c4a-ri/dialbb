@@ -132,6 +132,7 @@ Discussions = "https://github.com/c4a-ri/dialbb/discussions"
 
 [project.scripts]
 dialbb-nc = "dialbb.no_code.main:main"
+dialbb-mp-nc = "dialbb.no_code.multi_party_editor:main"
 dialbb-server = "dialbb.server.run_server:main"
 dialbb-test = "dialbb.util.test:main"
 dialbb-send-test-requests = "dialbb.util.send_test_requests:main"
