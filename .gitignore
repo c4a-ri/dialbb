@@ -160,7 +160,7 @@ sample_apps/*/_*
 *_sav.py
 
 # Personal data
-config/
+secrets/
 
 # log files
 audio_logs/

@@ -414,6 +414,9 @@ def open_multi_party_dialog(
     )
     language_box.pack(side=tk.LEFT, padx=6)
 
+    edit_frame = ttk.Frame(window)
+    edit_frame.pack(fill=tk.X, padx=10, pady=5)
+
     table = ttk.Frame(participants_frame)
     table.pack(fill=tk.BOTH, expand=True)
     tree = ttk.Treeview(
@@ -731,7 +734,7 @@ def open_multi_party_dialog(
         ("mp_edit", edit_selected),
         ("mp_remove", remove_selected),
     ):
-        button = ttk.Button(button_frame, text=gui_text(label), command=command)
+        button = ttk.Button(edit_frame, text=gui_text(label), command=command)
         button.pack(side=tk.LEFT, padx=3)
         edit_buttons.append(button)
     ttk.Button(
