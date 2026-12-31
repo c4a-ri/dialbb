@@ -20,12 +20,15 @@
 import argparse
 import math
 import os
+import re
 import shutil
 import tempfile
 import tkinter as tk
+import zipfile
+import zlib
 from copy import deepcopy
 from pathlib import Path
-from tkinter import messagebox, scrolledtext, ttk
+from tkinter import filedialog, messagebox, scrolledtext, ttk
 from typing import Any, Mapping
 
 import yaml
@@ -42,6 +45,7 @@ MULTI_PARTY_WORKSPACE_DIR = os.path.join(
     os.path.expanduser("~"), ".dialbb_nc", "multi_party"
 )
 MANIFEST_FILE = "participants.yml"
+MAX_SETUP_BYTES = 32 * 1024 * 1024
 DEFAULT_MODEL = "gpt-5.6-luna"
 
 
@@ -103,7 +107,10 @@ def _read_manifest(workspace_dir: str) -> dict[str, Any]:
     if not os.path.isfile(manifest_path):
         return {"language": "ja", "participants": []}
     with open(manifest_path, encoding="utf-8") as file:
-        manifest = yaml.safe_load(file) or {}
+        return _parse_manifest(yaml.safe_load(file) or {})
+
+
+def _parse_manifest(manifest: Any) -> dict[str, Any]:
     if not isinstance(manifest, dict) or not isinstance(
         manifest.get("participants", []), list
     ):
@@ -142,7 +149,10 @@ def _load_bot_config(workspace_dir: str, participant: dict[str, Any]) -> dict[st
         raise ValueError("Invalid bot configuration path.")
     config_path = os.path.join(workspace_dir, filename)
     with open(config_path, encoding="utf-8") as file:
-        config = yaml.safe_load(file)
+        return _parse_bot_config(yaml.safe_load(file), filename)
+
+
+def _parse_bot_config(config: Any, filename: str) -> dict[str, Any]:
     if not isinstance(config, dict) or not isinstance(config.get("blocks"), list):
         raise ValueError(f"Invalid bot configuration: {filename}")
     try:
@@ -176,6 +186,69 @@ def _unique_default_name(manifest: dict[str, Any], language: str, kind: str) -> 
     while f"{base}{index}" in names:
         index += 1
     return f"{base}{index}"
+
+
+def _participant_files(manifest, read_text) -> dict[str, str]:
+    """Collect only files referenced by the editor, including disabled bots."""
+    files = {}
+    for participant in manifest["participants"]:
+        if participant["type"] != "bot":
+            continue
+        name = participant["config"]
+        if not re.fullmatch(r"config[0-9]+\.yml", name) or name in files:
+            raise ValueError(f"Invalid or duplicate configuration: {name}")
+        files[name] = read_text(name)
+        config = _parse_bot_config(yaml.safe_load(files[name]), name)
+        block = _bot_block(config)
+        if len(config["blocks"]) != 1 or block["block_class"] != (
+            "dialbb.builtin_blocks.llm_dialogue.LLMDialogue"
+        ):
+            raise ValueError(f"Unsupported bot block: {name}")
+        prompt = block.get("prompt_template")
+        if not isinstance(prompt, str) or not re.fullmatch(
+            r"prompt_(?:config|template)[0-9]+\.txt", prompt
+        ):
+            raise ValueError(f"Invalid prompt filename in {name}")
+        files[prompt] = read_text(prompt)
+    return files
+
+
+def _export_participants(path: str, workspace_dir: str, manifest: dict[str, Any]) -> None:
+    files = _participant_files(
+        manifest, lambda name: (Path(workspace_dir) / name).read_text(encoding="utf-8")
+    )
+    files[MANIFEST_FILE] = _yaml_content(manifest)
+    if sum(len(content.encode("utf-8")) for content in files.values()) > MAX_SETUP_BYTES:
+        raise ValueError("Participant data exceeds 32 MiB.")
+    with tempfile.TemporaryDirectory(dir=Path(path).parent) as temp:
+        archive = Path(temp) / "participants.zip"
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for name, content in files.items():
+                zf.writestr(name, content)
+        os.replace(archive, path)
+
+
+def _read_participant_zip(path: str) -> tuple[dict[str, Any], dict[str, str]]:
+    with zipfile.ZipFile(path) as zf:
+        names = set(zf.namelist())
+        if len(names) != len(zf.infolist()) or sum(
+            entry.file_size for entry in zf.infolist()
+        ) > MAX_SETUP_BYTES:
+            raise ValueError("Duplicate entries or participant data exceeds 32 MiB.")
+
+        def read_text(name: str) -> str:
+            if name not in names:
+                raise ValueError(f"Missing file: {name}")
+            return zf.read(name).decode("utf-8")
+
+        data = yaml.safe_load(read_text(MANIFEST_FILE))
+        if not isinstance(data, dict) or "participants" not in data:
+            raise ValueError("Invalid participants.yml")
+        manifest = _parse_manifest(data)
+        files = _participant_files(manifest, read_text)
+        if names != {MANIFEST_FILE, *files}:
+            raise ValueError("Unexpected files in participant ZIP.")
+        return manifest, files
 
 
 def _participant_names(manifest: dict[str, Any]) -> set[str]:
@@ -360,14 +433,14 @@ def open_multi_party_dialog(
     window = parent if standalone else tk.Toplevel(parent)
     window.title(gui_text("mp_title"))
     if standalone:
-        window.geometry("760x540")
+        window.geometry("760x660")
         window.deiconify()
     else:
         window.transient(parent)
         window.grab_set()
-    window.minsize(620, 420)
+    window.minsize(620, 540)
     if not standalone:
-        child_position(parent, window, width=760, height=540)
+        child_position(parent, window, width=760, height=660)
 
     test: MultiPartyTest | None = None
     log_window: tk.Toplevel | None = None
@@ -397,6 +470,12 @@ def open_multi_party_dialog(
                 test.stop()
 
     language_var = tk.StringVar(value=manifest["language"])
+    application_frame = ttk.Labelframe(window, text=gui_text("main_title_1"), padding=(10, 4))
+    application_frame.pack(fill=tk.X, padx=10, pady=(10, 0))
+    application_frame.columnconfigure((0, 1, 2), weight=1)
+    app_label = ttk.Label(application_frame)
+    app_label.grid(row=0, column=0, columnspan=3, sticky="ew", padx=5)
+    archive_dir = ""
     participants_frame = ttk.Labelframe(
         window, text=gui_text("mp_participants"), padding=8
     )
@@ -484,6 +563,7 @@ def open_multi_party_dialog(
     )
 
     def refresh() -> None:
+        app_label.configure(text=f"{gui_text('main_app_name')}: {manifest.get('app_name', '')}")
         hide_status_tip()
         tree.delete(*tree.get_children())
         for index, participant in enumerate(manifest["participants"]):
@@ -642,6 +722,101 @@ def open_multi_party_dialog(
                 )
         refresh()
 
+    def replace_setup(loaded, files, parent) -> bool:
+        if manifest["participants"] and not messagebox.askyesno(
+            gui_text("mp_title"), gui_text("mp_replace_setup"), parent=parent
+        ):
+            return False
+        try:
+            _write_settings(MULTI_PARTY_WORKSPACE_DIR, loaded, files)
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            messagebox.showerror(
+                gui_text("mp_title"), gui_text("mp_save_error").format(error=error), parent=parent
+            )
+            return False
+        manifest.clear()
+        manifest.update(loaded)
+        language_var.set(manifest["language"])
+        refresh()
+        return True
+
+    def create_app() -> None:
+        dialog = tk.Toplevel(window)
+        dialog.title(gui_text("cre_title"))
+        dialog.transient(window)
+        previous_grab = window.grab_current()
+        dialog.grab_set()
+        language = tk.StringVar(dialog, manifest["language"])
+        choices = ttk.Labelframe(dialog, text=gui_text("cre_language"), padding=10)
+        choices.pack(padx=5, pady=5)
+        for value, label in (("en", "cre_english"), ("ja", "cre_japanese")):
+            ttk.Radiobutton(
+                choices, text=gui_text(label), value=value, variable=language
+            ).pack(side=tk.LEFT, padx=5)
+
+        def close() -> None:
+            dialog.destroy()
+            if previous_grab is not None:
+                previous_grab.grab_set()
+
+        def create() -> None:
+            nonlocal archive_dir
+            lang = language.get()
+            setup = {"language": lang, "participants": [], "app_name": f"template_{lang}"}
+            if replace_setup(setup, {}, dialog):
+                archive_dir = ""
+                close()
+
+        dialog.protocol("WM_DELETE_WINDOW", close)
+        ttk.Button(dialog, text=gui_text("btn_cancel"), command=close).pack(side=tk.RIGHT, padx=5)
+        ttk.Button(dialog, text=gui_text("btn_ok"), command=create).pack(side=tk.RIGHT, padx=5)
+        child_position(window, dialog, width=270, height=130)
+
+    def save_zip() -> None:
+        nonlocal archive_dir
+        path = filedialog.asksaveasfilename(
+            parent=window, title=gui_text("msg_appfile_export"), defaultextension=".zip",
+            initialdir=archive_dir,
+            filetypes=[("ZIP", "*.zip")],
+        )
+        if not path:
+            return
+        try:
+            updated = dict(manifest, app_name=Path(path).stem)
+            _export_participants(path, MULTI_PARTY_WORKSPACE_DIR, updated)
+            _write_settings(MULTI_PARTY_WORKSPACE_DIR, updated)
+            archive_dir = os.path.dirname(path)
+            manifest.update(updated)
+            refresh()
+        except (OSError, ValueError, yaml.YAMLError) as error:
+            messagebox.showerror(
+                gui_text("mp_title"), gui_text("mp_save_error").format(error=error), parent=window
+            )
+
+    def load_zip() -> None:
+        nonlocal archive_dir
+        path = filedialog.askopenfilename(
+            parent=window, title=gui_text("msg_appfile_select"), initialdir=archive_dir,
+            filetypes=[("ZIP", "*.zip")]
+        )
+        if not path:
+            return
+        try:
+            loaded, files = _read_participant_zip(path)
+        except (OSError, ValueError, yaml.YAMLError, zipfile.BadZipFile,
+                RuntimeError, EOFError, zlib.error) as error:
+            messagebox.showerror(
+                gui_text("mp_title"), gui_text("mp_load_error").format(error=error), parent=window
+            )
+            return
+        loaded["app_name"] = Path(path).stem
+        if replace_setup(loaded, files, window):
+            archive_dir = os.path.dirname(path)
+            messagebox.showinfo(
+                gui_text("main_title_1"), loaded["app_name"] + gui_text("msg_info_appload"),
+                parent=window,
+            )
+
     def update_test_controls() -> None:
         active = test is not None and test.active
         if active:
@@ -728,6 +903,12 @@ def open_multi_party_dialog(
     button_frame = ttk.Frame(window)
     button_frame.pack(fill=tk.X, padx=10, pady=5)
     edit_buttons = []
+    for column, (label, command) in enumerate((
+        ("btn_create", create_app), ("mp_btn_load", load_zip), ("mp_btn_save", save_zip)
+    )):
+        button = ttk.Button(application_frame, text=gui_text(label), command=command)
+        button.grid(row=1, column=column, padx=5, pady=(4, 0))
+        edit_buttons.append(button)
     for label, command in (
         ("mp_add_bot", lambda: add_participant("bot")),
         ("mp_add_user", lambda: add_participant("user")),
@@ -976,13 +1157,12 @@ def _open_bot_editor(
     dialog.title(gui_text("mp_bot_editor_title"))
     dialog.transient(parent)
     dialog.grab_set()
-    dialog.geometry("720x640")
 
     scroll_frame = ttk.Frame(dialog)
     scroll_frame.pack(fill=tk.BOTH, expand=True)
     canvas = tk.Canvas(scroll_frame, highlightthickness=0)
     scrollbar = ttk.Scrollbar(scroll_frame, orient=tk.VERTICAL, command=canvas.yview)
-    form = ttk.Frame(canvas, padding=12)
+    form = ttk.Frame(canvas, padding=(12, 12, 12, 4))
     form.bind(
         "<Configure>",
         lambda _event: canvas.configure(scrollregion=canvas.bbox("all")),
@@ -1228,9 +1408,11 @@ def _open_bot_editor(
         dialog.destroy()
 
     button_frame = ttk.Frame(dialog)
-    button_frame.pack(fill=tk.X, padx=12, pady=8)
+    button_frame.pack(side=tk.BOTTOM, before=scroll_frame, fill=tk.X, padx=12, pady=(0, 8))
     _editor_buttons(dialog, button_frame, save)
-    child_position(parent, dialog, width=760, height=640)
+    dialog.update_idletasks()
+    height = form.winfo_reqheight() + button_frame.winfo_reqheight() + 8
+    child_position(parent, dialog, width=760, height=min(height, 640))
 
 
 def _next_config_filename(workspace_dir: str) -> str:

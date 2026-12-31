@@ -580,6 +580,18 @@ mp_invalid_template:
   ja: "multi-party用テンプレートの形式が正しくありません。"
   en: "The multi-party template is invalid."
 
+mp_btn_load:
+  ja: "読込"
+  en: "Load"
+
+mp_btn_save:
+  ja: "保存"
+  en: "Save"
+
+mp_replace_setup:
+  ja: "現在の参加者一覧と言語、ボット設定を置き換えますか？"
+  en: "Replace the current participants, language and bot settings?"
+
 mp_load_error:
   ja: "multi-party設定を読み込めませんでした。\n{error}"
   en: "Could not load the multi-party setup.\n{error}"
